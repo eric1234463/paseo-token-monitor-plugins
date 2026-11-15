@@ -40,6 +40,10 @@ Clicking the limits pill opens the usage popover: usage bars, extra provider
 windows, and a **Copy resume prompt** button. Missing data shows `Not provided`,
 never zero.
 
+On mobile and narrow windows, a single **Usage** pill opens Limits, Speed,
+Cache, and Context tabs. It shows the red **STOP** warning when the usage
+gateway trips. Wide layouts keep the four separate metric pills.
+
 ## Handoff before the limit hits
 
 Paseo plugins cannot block a send or stop a running turn, so the plugin works as

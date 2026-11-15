@@ -7,6 +7,7 @@ import { createCacheStore } from "./client/cache";
 import type { CacheStore } from "./client/cache";
 import { TokenHistory } from "./client/history";
 import { ResumeIcon, ResumePopover } from "./client/resume";
+import { MobileUsagePopover } from "./client/mobile-usage";
 
 export default function contribute(client: PluginClientContext) {
   client.addSurface("token-history", TokenHistory);
@@ -44,6 +45,10 @@ export default function contribute(client: PluginClientContext) {
     const cacheStore = createCacheStore();
     cacheStore.update(agent);
     const workspaceId = agent.workspaceId;
+    const onCompact = (compact: boolean) => {
+      registrations[0].update({ title: compact ? "Token usage" : "Provider usage limits" });
+      for (const registration of registrations.slice(1)) registration.update({ visible: !compact });
+    };
     const registrations = (["limits", "tokens", "cache", "context"] as const).map((section) => {
       let registration: PluginButtonRegistration;
       const onLabel = (label: string) => registration?.update({ label });
@@ -52,11 +57,13 @@ export default function contribute(client: PluginClientContext) {
       const Icon = section === "context"
         ? (props: PluginButtonIconProps) => <ContextIcon {...props} onLabel={onLabel} />
         : section === "cache" ? (props: PluginButtonIconProps) => <CacheIcon {...props} cacheStore={cacheStore} onLabel={onLabel} />
-        : (props: PluginButtonIconProps) => <UsageIcon {...props} section={section} onLabel={onLabel} />;
+        : (props: PluginButtonIconProps) => <UsageIcon {...props} section={section} onLabel={onLabel} onCompact={section === "limits" ? onCompact : undefined} />;
       const Content = section === "context"
         ? (props: PluginButtonContentProps) => <ContextPopover {...props} />
         : section === "cache" ? (props: PluginButtonContentProps) => <CachePopover {...props} cacheStore={cacheStore} />
-        : (props: PluginButtonContentProps) => <UsagePopover {...props} section={section} />;
+        : (props: PluginButtonContentProps) => section === "limits" && props.layout.compact
+          ? <MobileUsagePopover {...props} cacheStore={cacheStore} />
+          : <UsagePopover {...props} section={section} />;
       registration = client.addComposerPill({
         id: `usage-${section}`, workspaceId, agentId: agent.id,
         button: { title: titles[section], label: labels[section], icon: Icon, behavior: { kind: "popover", Content } },

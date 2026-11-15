@@ -100,14 +100,16 @@ export function UsageOverview({ theme, layout, host }: PluginSurfaceProps) {
 
 export type UsageSection = "limits" | "tokens";
 
-export function UsageIcon(props: PluginButtonIconProps & { section: UsageSection; onLabel(label: string): void }) {
+export function UsageIcon(props: PluginButtonIconProps & { section: UsageSection; onLabel(label: string): void; onCompact?(compact: boolean): void }) {
   const agentId = props.context === "agent" ? props.agentId : "";
   const { usage, isPending, isError } = useUsage(agentId, props.host.id);
   const speed = useSpeed(agentId, props.host.id);
   const tripped = props.section === "limits" && !isPending && !isError && isGatewayTripped(usage?.status === "available" ? usage : null);
   const label = props.section === "tokens" ? tokenPillLabel(speed.isError ? null : speed.data?.tokensPerSecond ?? null)
+    : props.layout.compact ? (tripped ? "STOP" : "Usage")
     : isPending ? "Limits…" : isError ? "Limits stale" : gatewayPillLabel(usage);
   useEffect(() => props.onLabel(label), [label, props.onLabel]);
+  useEffect(() => props.onCompact?.(props.layout.compact), [props.layout.compact, props.onCompact]);
   const glyph = props.section === "limits" ? (tripped ? "\u26A0" : "◷") : "↯";
   // The host owns the pill background (no tone/style field on PluginButton),
   // so the strongest red signal available is a red badge in the icon slot.
