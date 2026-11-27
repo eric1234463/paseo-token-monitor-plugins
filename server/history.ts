@@ -1,11 +1,14 @@
+import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { dateBounds, hktDate } from "../shared/history";
 import type { HistoryReport, TokenTotals } from "../shared/history";
+import { historyProviders } from "../shared/providers";
 import type { SupportedProvider } from "../shared/usage";
+import { defaultRoots, serverProviders } from "./providers";
 
 export type UsageRecord = TokenTotals & { id: string; provider: SupportedProvider; model: string; timestamp: number };
 type ObjectValue = Record<string, unknown>;
@@ -80,6 +83,37 @@ export function grokRecords(value: unknown): UsageRecord[] {
   return records;
 }
 
+const run = promisify(execFile);
+
+// Devin CLI stores all sessions in one SQLite database; assistant rows carry
+// per-message metrics. input_tokens already excludes cache reads, matching Codex.
+// SHORTCUT: shells out to the sqlite3 CLI (no Node SQLite dependency); hosts without sqlite3 report missing history.
+export async function devinRecords(path: string, signal: AbortSignal, sessionId?: string): Promise<UsageRecord[]> {
+  const filter = sessionId && /^[a-zA-Z0-9-]{1,200}$/.test(sessionId) ? ` AND m.session_id = '${sessionId}'` : "";
+  const query = `SELECT m.session_id AS sessionId, s.model AS model,
+    json_extract(m.chat_message, '$.message_id') AS messageId,
+    json_extract(m.chat_message, '$.metadata.created_at') AS createdAt,
+    json_extract(m.chat_message, '$.metadata.metrics.input_tokens') AS inputTokens,
+    json_extract(m.chat_message, '$.metadata.metrics.cache_read_tokens') AS cacheReadTokens,
+    json_extract(m.chat_message, '$.metadata.metrics.output_tokens') AS outputTokens
+    FROM message_nodes m JOIN sessions s ON s.id = m.session_id
+    WHERE m.chat_message LIKE '%"role":"assistant"%' AND m.chat_message NOT LIKE '%"metrics":null%'${filter}`;
+  const { stdout } = await run("sqlite3", ["-json", path, query], { timeout: 30_000, maxBuffer: 256 * 1024 * 1024, signal });
+  const rows = JSON.parse(stdout || "[]");
+  if (!Array.isArray(rows)) throw new Error("Invalid Devin usage database.");
+  const records: UsageRecord[] = [];
+  for (const value of rows) {
+    const row = object(value);
+    const input = count(row.inputTokens);
+    const cacheInput = count(row.cacheReadTokens);
+    const reading = record("devin", row.model, row.createdAt, {
+      input, cacheInput, totalInput: plus(input, cacheInput), output: count(row.outputTokens),
+    }, typeof row.messageId === "string" ? `devin:${row.messageId}` : undefined);
+    if (reading) records.push(reading);
+  }
+  return records;
+}
+
 function uniqueRecords(records: Iterable<UsageRecord>) {
   const unique = new Map<string, UsageRecord>();
   for (const row of records) {
@@ -123,6 +157,19 @@ export function aggregateDailyHistory(records: Iterable<UsageRecord>, from: stri
 }
 
 export async function* files(directory: string, provider: SupportedProvider): AsyncGenerator<string> {
+  // Tests and partial root maps may omit a provider's root.
+  if (typeof directory !== "string") return;
+  const spec = serverProviders[provider];
+  // Single-file providers (Devin) keep every session in one database; the root is the file itself.
+  if (spec.singleFile) {
+    const info = await stat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (info?.isFile()) yield directory;
+    return;
+  }
+  const matches = spec.fileMatch ?? ((name: string) => name.endsWith(".jsonl"));
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
@@ -130,19 +177,22 @@ export async function* files(directory: string, provider: SupportedProvider): As
   for (const item of entries) {
     const path = join(directory, item.name);
     if (item.isDirectory()) yield* files(path, provider);
-    else if (item.isFile() && (provider === "grok" ? item.name === "usage.json" : item.name.endsWith(".jsonl"))) yield path;
+    else if (item.isFile() && matches(item.name)) yield path;
   }
 }
 
-export async function readRecords(path: string, provider: SupportedProvider, signal: AbortSignal): Promise<UsageRecord[]> {
-  if (provider === "grok") return grokRecords(JSON.parse(await readFile(path, { encoding: "utf8", signal })));
+export async function readRecords(path: string, provider: SupportedProvider, signal: AbortSignal, sessionId?: string): Promise<UsageRecord[]> {
+  const kind = serverProviders[provider].kind;
+  if (kind === "devin") return devinRecords(path, signal, sessionId);
+  if (kind === "grok") return grokRecords(JSON.parse(await readFile(path, { encoding: "utf8", signal })));
+  if (kind === null) return [];
   const stream = createReadStream(path, { encoding: "utf8", signal });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  const parse = provider === "codex" ? codexParser() : claudeRecord;
+  const parse = kind === "codex" ? codexParser() : claudeRecord;
   const records: UsageRecord[] = [];
   try {
     for await (const line of lines) {
-      if (!(provider === "codex" ? /"(turn_context|token_count)"/.test(line) : /"assistant"/.test(line))) continue;
+      if (!(kind === "codex" ? /"(turn_context|token_count)"/.test(line) : /"assistant"/.test(line))) continue;
       let value: unknown;
       try { value = JSON.parse(line); } catch { continue; } // An active JSONL file can end with an unfinished line.
       const row = parse(value);
@@ -155,12 +205,7 @@ export async function readRecords(path: string, provider: SupportedProvider, sig
   return records;
 }
 
-export function createHistoryReader(signal: AbortSignal, roots: Record<SupportedProvider, string> & { codexArchive?: string } = {
-  codex: join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions"),
-  codexArchive: join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "archived_sessions"),
-  claude: join(process.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_HOME ?? join(homedir(), ".claude"), "projects"),
-  grok: join(process.env.GROK_HOME ?? join(homedir(), ".grok"), "sessions"),
-}) {
+export function createHistoryReader(signal: AbortSignal, roots: Record<SupportedProvider, string> & { codexArchive?: string } = defaultRoots) {
   const checkAborted = () => { if (signal.aborted) throw new Error("History scan cancelled."); };
   // SHORTCUT: cache whole files by mtime/size; incremental byte offsets if large sessions make refresh slow.
   const cache = new Map<string, { mtime: number; size: number; records: UsageRecord[] }>();
@@ -169,7 +214,7 @@ export function createHistoryReader(signal: AbortSignal, roots: Record<Supported
     const records: UsageRecord[] = [];
     const sources: HistoryReport["sources"] = [];
     const retained = new Set<string>();
-    for (const provider of ["claude", "codex", "grok"] as const) {
+    for (const provider of historyProviders) {
       let found = 0;
       let failed = 0;
       let available = 0;

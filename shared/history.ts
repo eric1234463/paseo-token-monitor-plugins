@@ -2,6 +2,7 @@ import { defineRpc } from "@getpaseo/plugin";
 import type { RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { SupportedProvider } from "./usage";
+import { providerIds } from "./providers";
 
 export type Period = "daily" | "weekly" | "monthly";
 const DAY = 86_400_000;
@@ -42,12 +43,12 @@ export const historyRpc = defineRpc({
   input: z.object({ from: z.string().refine(validDate), to: z.string().refine(validDate) })
     .refine(({ from, to }) => from <= to, { message: "From must be on or before To." }),
   output: z.object({
-    rows: z.array(tokenTotalsSchema.extend({ provider: z.enum(["claude", "codex", "grok"]), model: z.string() })),
+    rows: z.array(tokenTotalsSchema.extend({ provider: z.enum(providerIds), model: z.string() })),
     days: z.array(tokenTotalsSchema.extend({
-      provider: z.enum(["claude", "codex", "grok"]), date: z.string().refine(validDate), totalTokens: count,
+      provider: z.enum(providerIds), date: z.string().refine(validDate), totalTokens: count,
     })),
     sources: z.array(z.object({
-      provider: z.enum(["claude", "codex", "grok"]),
+      provider: z.enum(providerIds),
       status: z.enum(["available", "missing", "partial", "error"]),
       files: z.number().int().nonnegative(), message: z.string(),
     })),

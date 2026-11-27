@@ -99,6 +99,9 @@ test("provider/model selections match exactly and reset times display in HKT", (
   assert.equal(providerId("claude"), "claude");
   assert.equal(providerId("grok/grok-code"), "grok");
   assert.equal(providerId("pi/grok"), null);
+  assert.equal(providerId("devin/swe-2-1"), "devin");
+  assert.equal(providerId("devin-ultrafast/swe-2-1-lightning"), "devin");
+  assert.equal(providerId("antigravity"), "antigravity");
   assert.equal(formatHkt("2026-09-30T04:04:33.000Z"), "30 Sep, 12:04 HKT");
   assert.equal(formatHkt("invalid"), "Not provided");
 });

@@ -234,3 +234,35 @@ test("a slow reading from an older turn cannot overwrite a newer turn or survive
   await unloading;
   assert.equal((await m.read()).status, "waiting");
 });
+
+test("Devin turn output unwraps the plugin session envelope and filters rows by session and time", async () => {
+  const { execFileSync } = require("node:child_process");
+  const { devinSessionId } = require("../.test-build/server/speed.js");
+  const directory = await mkdtemp(join(tmpdir(), "token-speed-devin-"));
+  const db = join(directory, "sessions.db");
+  const message = (id, at, output) => JSON.stringify({
+    message_id: id, role: "assistant", content: "",
+    metadata: { created_at: at, metrics: { input_tokens: 100, cache_read_tokens: 50, output_tokens: output } },
+  });
+  try {
+    execFileSync("sqlite3", [db, `
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT);
+      CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT);
+      INSERT INTO sessions VALUES ('sess-a', 'swe-test'), ('sess-b', 'swe-test');
+      INSERT INTO message_nodes VALUES
+        ('sess-a', '${message("m1", "2026-09-30T01:00:01Z", 10)}'),
+        ('sess-a', '${message("m2", "2026-09-30T01:00:05Z", 20)}'),
+        ('sess-b', '${message("m3", "2026-09-30T01:00:03Z", 999)}');
+    `]);
+    const roots = { codex: join(directory, "codex"), claude: join(directory, "claude"), grok: join(directory, "grok"), devin: db };
+    const start = Date.parse("2026-09-30T01:00:00Z");
+    const end = Date.parse("2026-09-30T01:00:06Z");
+    const wrapped = `plugin:{"version":1,"data":{"sessionId":"sess-a"}}`;
+    assert.equal(devinSessionId(wrapped), "sess-a");
+    assert.equal(devinSessionId("sess-a"), "sess-a");
+    assert.equal(devinSessionId("plugin:{broken"), "plugin:{broken");
+    assert.equal(await readTurnOutput("devin", wrapped, start, end, new AbortController().signal, roots), 30);
+    assert.equal(await readTurnOutput("devin", "sess-b", start, end, new AbortController().signal, roots), 999);
+    assert.equal(await readTurnOutput("devin", "sess-a", start, Date.parse("2026-09-30T01:00:02Z"), new AbortController().signal, roots), 10);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

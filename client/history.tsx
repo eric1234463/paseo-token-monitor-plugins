@@ -7,11 +7,12 @@ import { dateBounds, historyRpc, periodRange } from "../shared/history";
 import type { HistoryReport, Period } from "../shared/history";
 import { formatHkt } from "../shared/usage";
 import type { SupportedProvider } from "../shared/usage";
+import { providerSpecs } from "../shared/providers";
 import { DailyTokenChart } from "./bar-chart";
 import { UsageOverview } from "./usage";
 
 const fields = [["input", "Input"], ["cacheInput", "Cache input"], ["totalInput", "Total input"], ["output", "Output"]] as const;
-const providers = [["codex", "Codex"], ["claude", "Claude"], ["grok", "Grok"]] as const;
+const providers = providerSpecs.filter((spec) => spec.history).map((spec) => [spec.id, spec.label] as const);
 const formatCount = (value: number | null) => value === null ? "Not provided" : value.toLocaleString("en-US");
 
 function ModelRow({ row, theme, layout }: { row: HistoryReport["rows"][number] } & Pick<PluginSurfaceProps, "theme" | "layout">) {

@@ -1,4 +1,4 @@
-Analyzes Codex, Claude, and Grok token usage inside Paseo and helps hand unfinished work to a new agent before an account limit is reached. Composer pills show the remaining five-hour and weekly allowance with reset times, last-turn throughput, and prompt cache state. A Token usage sidebar page shows the same account overview with per model history and a daily chart.
+Analyzes Codex, Claude, Grok, and Devin token usage inside Paseo and helps hand unfinished work to a new agent before an account limit is reached. Composer pills show the remaining five-hour and weekly allowance with reset times, last-turn throughput, and prompt cache state. A Token usage sidebar page shows the same account overview with per model history and a daily chart.
 
 Visible pills share one usage query per host and refresh every 60 seconds. History is computed from retained CLI logs on the selected daemon, so it reflects local logs rather than a billing report.
 
@@ -6,7 +6,7 @@ Visible pills share one usage query per host and refresh every 60 seconds. Histo
 
 Requires Paseo daemon and client 0.10.0 or later with plugins enabled. It reports the account configured on the daemon it runs on, including usage from other chats.
 
-Codex and Grok read the connected host usage API. Claude uses the same API when available, and otherwise the daemon queries the Claude Code OAuth usage endpoint with the existing local sign-in. If Claude sign-in has expired, sign in again with Claude Code on the daemon machine and refresh after one minute. Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE_HOME, and GROK_HOME.
+Codex and Grok read the connected host usage API. Devin and Antigravity have no subscription windows; their pills read the same host usage API and report unavailability when the host does not provide one, while token, cache, and context readings work as for other providers. Claude uses the same API when available, and otherwise the daemon queries the Claude Code OAuth usage endpoint with the existing local sign-in. If Claude sign-in has expired, sign in again with Claude Code on the daemon machine and refresh after one minute. Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE_HOME, GROK_HOME, and XDG_DATA_HOME (Devin). Antigravity stores conversations as protobuf blobs with no readable token counters, so it has no token history or speed readings.
 
 ## Usage display
 
@@ -20,7 +20,7 @@ The cache pill shows the cache ratio from the latest reported usage in the curre
 
 ## Token history
 
-The sidebar starts with a Codex and Claude account overview that shares the pills query and refresh. Provider tabs for Codex, Claude, and Grok show model totals grouped by provider and model, with input, cache input, total input, and output. Input excludes cache reads; total input is input plus cache reads.
+The sidebar starts with a Codex and Claude account overview that shares the pills query and refresh. Provider tabs for Codex, Claude, Grok, and Devin show model totals grouped by provider and model, with input, cache input, total input, and output. Input excludes cache reads; total input is input plus cache reads.
 
 The date range is shared across tabs and defaults to the last 7 days in HKT (UTC+8), with daily, monthly, and custom From and To range options. The 7-day and monthly views include a daily stacked bar chart of input, cache input, and output for the selected provider. Each day total is total input plus output.
 
@@ -30,4 +30,4 @@ The plugin reads usage APIs, local session logs, and saved speed readings under 
 
 Account windows cover the whole configured account rather than the current conversation. Separate accounts selected through custom provider environments are not detected. API key billing and rate limits are separate from subscription windows.
 
-History excludes deleted logs, other devices, custom provider homes, and unrecorded usage. Missing counters display as not provided rather than zero. Claude cache ratio excludes cache writes because that counter is not exposed. File failures appear as incomplete coverage. The pills cannot intercept sends or stop a running turn.
+History excludes deleted logs, other devices, custom provider homes, and unrecorded usage. Missing counters display as not provided rather than zero. Claude cache ratio excludes cache writes because that counter is not exposed. Devin cache input is not recorded for every request; missing counters display as not provided. File failures appear as incomplete coverage. The pills cannot intercept sends or stop a running turn.

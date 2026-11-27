@@ -1,13 +1,12 @@
 import type { PaseoAgent, PaseoProviderUsageResult } from "@getpaseo/client";
+import { providerSpec } from "./providers";
+import type { SupportedProvider } from "./providers";
 
 export type Usage = PaseoProviderUsageResult["providers"][number];
 export type UsageWindow = Usage["windows"][number];
-export type SupportedProvider = "codex" | "claude" | "grok";
 
-export function providerId(selection: string): SupportedProvider | null {
-  const id = selection.split("/")[0];
-  return id === "codex" || id === "claude" || id === "grok" ? id : null;
-}
+export type { SupportedProvider } from "./providers";
+export { providerId } from "./providers";
 
 export function quotaWindows(usage: Usage | null | undefined) {
   return {
@@ -62,13 +61,14 @@ export function gatewayPillLabel(usage: Usage | null | undefined): string {
 export const GATEWAY_ALERT_COLOR = "#ef4444";
 
 export function cacheRatio(provider: SupportedProvider | null, usage: PaseoAgent["lastUsage"]): number | null {
-  if (provider !== "codex" && provider !== "claude") return null;
+  const spec = provider ? providerSpec(provider) : null;
+  if (!spec || spec.inputIncludesCache === null) return null;
   const input = usage?.inputTokens;
   const cached = usage?.cachedInputTokens;
   if (typeof input !== "number" || !Number.isFinite(input) || input < 0
     || typeof cached !== "number" || !Number.isFinite(cached) || cached < 0) return null;
   // Claude reports fresh input separately; cache-write tokens are not exposed by Paseo.
-  const total = provider === "claude" ? input + cached : input;
+  const total = spec.inputIncludesCache ? input : input + cached;
   if (!Number.isFinite(total) || total <= 0 || cached > total) return null;
   return cached / total * 100;
 }

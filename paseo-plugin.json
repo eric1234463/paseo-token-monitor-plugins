@@ -1,7 +1,7 @@
 {
   "id": "paseo-token-monitor-plugins",
   "name": "Token analyst",
-  "description": "Analyze Codex, Claude, and Grok token usage and hand off work to a new agent before account limits are reached.",
+  "description": "Analyze Codex, Claude, Grok, and Devin token usage and hand off work to a new agent before account limits are reached.",
   "media": [
     "assets/pills.png",
     "assets/usage.png",

@@ -1,6 +1,4 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
@@ -11,22 +9,28 @@ import type { SpeedReading } from "../shared/speed";
 import { providerId } from "../shared/usage";
 import type { SupportedProvider } from "../shared/usage";
 import { createSpeedStore } from "./speed-store";
+import { defaultRoots, serverProviders } from "./providers";
 
 type Roots = Record<SupportedProvider, string> & { codexArchive?: string };
-export const defaultRoots: Roots = {
-  codex: join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "sessions"),
-  codexArchive: join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "archived_sessions"),
-  claude: join(process.env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_HOME ?? join(homedir(), ".claude"), "projects"),
-  grok: join(process.env.GROK_HOME ?? join(homedir(), ".grok"), "sessions"),
-};
+export { defaultRoots };
+
+// The devin-ultrafast plugin provider wraps the real CLI session id in a JSON envelope.
+export function devinSessionId(raw: string): string {
+  if (!raw.startsWith("plugin:")) return raw;
+  try {
+    const inner = JSON.parse(raw.slice("plugin:".length))?.data?.sessionId;
+    return typeof inner === "string" && inner ? inner : raw;
+  } catch { return raw; }
+}
 
 export async function sessionFile(provider: SupportedProvider, sessionId: string, signal: AbortSignal, roots: Roots) {
   if (!/^[a-zA-Z0-9_-]{1,200}$/.test(sessionId)) return null;
+  const spec = serverProviders[provider];
   const directories = provider === "codex" && roots.codexArchive ? [roots.codex, roots.codexArchive] : [roots[provider]];
   for (const directory of directories) for await (const path of files(directory, provider)) {
     if (signal.aborted) throw new Error("Speed reading cancelled.");
-    const matches = provider === "codex" ? basename(path).endsWith(`-${sessionId}.jsonl`)
-      : provider === "claude" ? basename(path) === `${sessionId}.jsonl` : basename(dirname(path)) === sessionId;
+    // Single-file providers hold every session; rows are filtered by sessionId in readRecords.
+    const matches = spec.singleFile ? true : spec.sessionMatch ? spec.sessionMatch(path, sessionId) : false;
     if (matches) return path;
   }
   return null;
@@ -34,9 +38,10 @@ export async function sessionFile(provider: SupportedProvider, sessionId: string
 
 export async function readTurnOutput(provider: SupportedProvider, sessionId: string, start: number, end: number,
   signal: AbortSignal, roots: Roots = defaultRoots): Promise<number | null> {
+  if (provider === "devin") sessionId = devinSessionId(sessionId);
   const path = await sessionFile(provider, sessionId, signal, roots);
   if (!path) return null;
-  const records = (await readRecords(path, provider, signal)).filter((row) => row.timestamp >= start && row.timestamp <= end);
+  const records = (await readRecords(path, provider, signal, sessionId)).filter((row) => row.timestamp >= start && row.timestamp <= end);
   const rows = aggregateHistory(records, hktDate(start), hktDate(end));
   if (!rows.length || rows.some((row) => row.output === null)) return null;
   const output = rows.reduce((sum, row) => sum + row.output!, 0);

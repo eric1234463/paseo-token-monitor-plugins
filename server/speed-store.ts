@@ -5,9 +5,10 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { speedRpc } from "../shared/speed";
 import type { SpeedReading } from "../shared/speed";
+import { providerIds } from "../shared/providers";
 import type { SupportedProvider } from "../shared/usage";
 
-const saved = z.object({ provider: z.enum(["claude", "codex", "grok"]), sessionId: z.string(),
+const saved = z.object({ provider: z.enum(providerIds), sessionId: z.string(),
   reading: speedRpc.output.refine((value) => value.status === "available" && value.outputTokens !== null
     && value.elapsedMs !== null && value.tokensPerSecond !== null && value.completedAt !== null && Number.isFinite(Date.parse(value.completedAt))),
 });

@@ -169,3 +169,44 @@ test("Codex archived history is included without counting replayed active logs a
     assert.equal(result.sources.find(s => s.provider === "codex").files, 2);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("Devin history reads assistant metrics from the sessions database, filtered by session", async () => {
+  const { execFileSync } = require("node:child_process");
+  const { devinRecords } = require("../.test-build/server/history.js");
+  const directory = await mkdtemp(join(tmpdir(), "paseo-history-devin-"));
+  const db = join(directory, "sessions.db");
+  const message = (id, at, input, cached, output) => JSON.stringify({
+    message_id: id, role: "assistant", content: "",
+    metadata: { created_at: at, metrics: { input_tokens: input, cache_read_tokens: cached, output_tokens: output } },
+  });
+  try {
+    execFileSync("sqlite3", [db, `
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT);
+      CREATE TABLE message_nodes (session_id TEXT, chat_message TEXT);
+      INSERT INTO sessions VALUES ('sess-a', 'swe-test'), ('sess-b', 'swe-other');
+      INSERT INTO message_nodes VALUES
+        ('sess-a', '${message("m1", "2026-09-30T01:00:00Z", 100, 150, 10)}'),
+        ('sess-a', '${message("m2", "2026-09-30T01:01:00Z", 200, 50, 20)}'),
+        ('sess-a', '${JSON.stringify({ message_id: "skip", role: "user", content: "hi", metadata: { created_at: "2026-09-30T01:00:30Z", metrics: null } })}'),
+        ('sess-b', '${message("m3", "2026-09-30T01:02:00Z", 500, 0, 30)}');
+    `]);
+    const all = await devinRecords(db, new AbortController().signal);
+    assert.equal(all.length, 3);
+    const first = all.find(row => row.id === "devin:m1");
+    assert.deepEqual([first.provider, first.model, first.input, first.cacheInput, first.totalInput, first.output],
+      ["devin", "swe-test", 100, 150, 250, 10]);
+    assert.equal(first.timestamp, Date.parse("2026-09-30T01:00:00Z"));
+    const filtered = await devinRecords(db, new AbortController().signal, "sess-b");
+    assert.equal(filtered.length, 1);
+    assert.equal(filtered[0].model, "swe-other");
+    const rows = aggregateHistory(all, "2026-09-30", "2026-09-30").filter(row => row.provider === "devin");
+    assert.deepEqual(rows.map(row => [row.model, row.totalInput, row.output]), [["swe-other", 500, 30], ["swe-test", 500, 30]]);
+    // createHistoryReader accepts the database file itself as the Devin root.
+    const roots = { claude: join(directory, "no-claude"), codex: join(directory, "no-codex"), grok: join(directory, "no-grok"), devin: db };
+    const report = await createHistoryReader(new AbortController().signal, roots)({ from: "2026-09-30", to: "2026-09-30" });
+    assert.equal(report.sources.find(s => s.provider === "devin").status, "available");
+    // Antigravity has no readable local history, so it is not scanned or reported.
+    assert.equal(report.sources.find(s => s.provider === "antigravity"), undefined);
+    assert.equal(report.rows.filter(row => row.provider === "devin").length, 2);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
