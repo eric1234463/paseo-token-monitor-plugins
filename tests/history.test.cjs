@@ -4,7 +4,7 @@ const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { dateBounds, periodRange, dailySeries } = require("../.test-build/shared/history.js");
-const { claudeRecord, codexParser, grokRecords, aggregateHistory, aggregateDailyHistory, createHistoryReader } = require("../.test-build/server/history.js");
+const { antigravityParser, claudeRecord, codexParser, grokRecords, aggregateHistory, aggregateDailyHistory, createHistoryReader } = require("../.test-build/server/history.js");
 
 const claude = (id, at, output = 10, model = "claude-sonnet") => ({
   type: "assistant", timestamp: at,
@@ -205,8 +205,56 @@ test("Devin history reads assistant metrics from the sessions database, filtered
     const roots = { claude: join(directory, "no-claude"), codex: join(directory, "no-codex"), grok: join(directory, "no-grok"), devin: db };
     const report = await createHistoryReader(new AbortController().signal, roots)({ from: "2026-09-30", to: "2026-09-30" });
     assert.equal(report.sources.find(s => s.provider === "devin").status, "available");
-    // Antigravity has no readable local history, so it is not scanned or reported.
-    assert.equal(report.sources.find(s => s.provider === "antigravity"), undefined);
+    // Antigravity is in historyProviders, so omitting its root reports missing.
+    assert.equal(report.sources.find(s => s.provider === "antigravity").status, "missing");
     assert.equal(report.rows.filter(row => row.provider === "devin").length, 2);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Antigravity parser handles PLANNER_RESPONSE, CHECKPOINT inheritance, missing cache, and dedup", () => {
+  const parse = antigravityParser("sess-1");
+  assert.equal(parse({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-09-30T01:00:00Z" }), null);
+  assert.equal(parse({ step_index: 1, type: "GENERIC", status: "DONE", created_at: "2026-09-30T01:00:00Z", output_tokens: 99 }), null);
+  assert.equal(parse({ step_index: 2, type: "PLANNER_RESPONSE", status: "RUNNING", created_at: "2026-09-30T01:00:01Z", model: "gemini-pro", input_tokens: 10, output_tokens: 5 }), null);
+  const first = parse({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-30T01:00:02Z", model: "gemini-pro", input_tokens: 100, cache_read_tokens: 300, output_tokens: 20 });
+  const duplicate = parse({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-30T01:00:02Z", model: "gemini-pro", input_tokens: 100, cache_read_tokens: 300, output_tokens: 25 });
+  const checkpoint = parse({ step_index: 3, type: "CHECKPOINT", status: "DONE", created_at: "2026-09-30T01:00:03Z", input_tokens: 50, cache_read_tokens: 100, output_tokens: 10 });
+  const noCache = parse({ step_index: 4, type: "CHECKPOINT", status: "DONE", created_at: "2026-09-30T01:00:04Z", input_tokens: 40, output_tokens: 15 });
+  assert.deepEqual([first.provider, first.model, first.input, first.cacheInput, first.totalInput, first.output],
+    ["antigravity", "gemini-pro", 100, 300, 400, 20]);
+  assert.equal(checkpoint.model, "gemini-pro");
+  assert.equal(noCache.model, "gemini-pro");
+  assert.equal(noCache.cacheInput, null);
+  assert.equal(noCache.totalInput, null);
+  assert.equal(noCache.output, 15);
+  const rows = aggregateHistory([first, duplicate, checkpoint, noCache], "2026-09-30", "2026-09-30");
+  assert.deepEqual(rows, [{ provider: "antigravity", model: "gemini-pro", input: 190, cacheInput: null, totalInput: null, output: 50 }]);
+});
+
+test("Antigravity history reader scans only .system_generated/logs/transcript.jsonl and ignores scratch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-history-agy-"));
+  const roots = {
+    claude: join(directory, "no-claude"),
+    codex: join(directory, "no-codex"),
+    grok: join(directory, "no-grok"),
+    devin: join(directory, "no-devin"),
+    antigravity: join(directory, "brain"),
+  };
+  try {
+    await mkdir(join(roots.antigravity, "sess-1", ".system_generated", "logs"), { recursive: true });
+    await mkdir(join(roots.antigravity, "sess-1", "scratch"), { recursive: true });
+    await writeFile(join(roots.antigravity, "sess-1", ".system_generated", "logs", "transcript.jsonl"), [
+      JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: "2026-09-30T01:00:00Z" }),
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-30T01:00:01Z", model: "gemini-pro", input_tokens: 100, cache_read_tokens: 200, output_tokens: 30 }),
+      JSON.stringify({ step_index: 2, type: "CHECKPOINT", status: "DONE", created_at: "2026-09-30T01:00:02Z", input_tokens: 50, cache_read_tokens: 100, output_tokens: 10 }),
+    ].join("\n"));
+    await writeFile(join(roots.antigravity, "sess-1", "scratch", "transcript.jsonl"),
+      JSON.stringify({ step_index: 99, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-30T01:00:03Z", model: "stray-model", input_tokens: 9999, cache_read_tokens: 0, output_tokens: 9999 }));
+    const report = await createHistoryReader(new AbortController().signal, roots)({ from: "2026-09-30", to: "2026-09-30" });
+    const source = report.sources.find(s => s.provider === "antigravity");
+    assert.equal(source.status, "available");
+    assert.equal(source.files, 1);
+    assert.deepEqual(report.rows, [{ provider: "antigravity", model: "gemini-pro", input: 150, cacheInput: 300, totalInput: 450, output: 40 }]);
+    assert.deepEqual(report.days, [{ provider: "antigravity", date: "2026-09-30", input: 150, cacheInput: 300, totalInput: 450, output: 40, totalTokens: 490 }]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

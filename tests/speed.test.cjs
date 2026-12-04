@@ -4,7 +4,7 @@ const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 const { averageSpeed, speedLabel } = require("../.test-build/shared/speed.js");
-const { readTurnOutput, readCompletedSpeed, registerSpeed } = require("../.test-build/server/speed.js");
+const { acpTurnOutput, devinSessionId, unwrapSessionId, readTurnOutput, readCompletedSpeed, registerSpeed } = require("../.test-build/server/speed.js");
 
 test("Codex completed speed recovers after reload from exact duration and all output requests, ignoring a later running turn", async () => {
   const directory = await mkdtemp(join(tmpdir(), "token-speed-recovery-"));
@@ -265,4 +265,127 @@ test("Devin turn output unwraps the plugin session envelope and filters rows by 
     assert.equal(await readTurnOutput("devin", "sess-b", start, end, new AbortController().signal, roots), 999);
     assert.equal(await readTurnOutput("devin", "sess-a", start, Date.parse("2026-09-30T01:00:02Z"), new AbortController().signal, roots), 10);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Antigravity turn output unwraps session envelopes, handles whole-second timestamps, and rejects traversal", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "token-speed-agy-"));
+  const roots = { codex: join(directory, "codex"), claude: join(directory, "claude"), grok: join(directory, "grok"), devin: join(directory, "devin"), antigravity: join(directory, "brain") };
+  const signal = new AbortController().signal;
+  try {
+    await mkdir(join(roots.antigravity, "agy-sess", ".system_generated", "logs"), { recursive: true });
+    await writeFile(join(roots.antigravity, "agy-sess", ".system_generated", "logs", "transcript.jsonl"), [
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-03T15:56:34Z", model: "gemini-4-neon", input_tokens: 10, cache_read_tokens: 0, output_tokens: 999 }),
+      JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-03T15:56:35Z", model: "gemini-4-neon", input_tokens: 20, cache_read_tokens: 100, output_tokens: 40 }),
+      JSON.stringify({ step_index: 3, type: "CHECKPOINT", status: "DONE", created_at: "2026-12-03T15:56:38Z", input_tokens: 30, cache_read_tokens: 120, output_tokens: 60 }),
+      JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-03T15:56:41Z", model: "gemini-4-neon", input_tokens: 10, cache_read_tokens: 0, output_tokens: 888 }),
+    ].join("\n"));
+    const wrapped = 'plugin:{"version":1,"data":{"sessionId":"agy-sess"}}';
+    const legacy = 'plugin:{"version":1,"data":{"conversationId":"agy-sess"}}';
+    assert.equal(unwrapSessionId(wrapped), "agy-sess");
+    assert.equal(unwrapSessionId(legacy), "agy-sess");
+    assert.equal(devinSessionId(legacy), "agy-sess");
+    const start = Date.parse("2026-12-03T15:56:35.597Z");
+    const end = Date.parse("2026-12-03T15:56:40.200Z");
+    assert.equal(await readTurnOutput("antigravity", wrapped, start, end, signal, roots), 100);
+    assert.equal(await readTurnOutput("antigravity", legacy, start, end, signal, roots), 100);
+    assert.equal(await readTurnOutput("antigravity", "../agy-sess", start, end, signal, roots), null);
+    assert.equal(await readTurnOutput("antigravity", "missing", start, end, signal, roots), null);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Antigravity speed falls back to ACP lastUsage, takes max on steered turns, and rejects stale carryover", async () => {
+  assert.equal(acpTurnOutput(null, { outputTokens: 120 }), 120);
+  assert.equal(acpTurnOutput(
+    { inputTokens: 100, cachedInputTokens: 50, outputTokens: 120 },
+    { inputTokens: 100, cachedInputTokens: 50, outputTokens: 120, contextWindowUsedTokens: 300 },
+  ), null);
+  assert.equal(acpTurnOutput(
+    { inputTokens: 100, cachedInputTokens: 50, outputTokens: 120 },
+    { inputTokens: 200, cachedInputTokens: 80, outputTokens: 120 },
+  ), 120);
+
+  let transcriptResult = null;
+  let throwOnRead = false;
+  const handlers = new Map();
+  let query;
+  let time = { wall: 100000, monotonic: 1000 };
+  let lastUsage = null;
+  const lifetime = new AbortController();
+  const remove = registerSpeed({
+    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+    handle(_contract, handler) { query = handler; },
+  }, lifetime.signal, async () => {
+    if (throwOnRead) throw new Error("unreadable");
+    return transcriptResult;
+  }, () => ({ ...time }), {
+    readCompleted: async () => null,
+    store: { read: async () => null, save: async () => {} },
+  });
+  const agent = { id: "agent-agy", provider: "antigravity" };
+  const context = {
+    paseo: {
+      agents: {
+        ref() {
+          return {
+            refresh: async () => {},
+            current: () => ({
+              provider: "antigravity",
+              status: "idle",
+              lastUsage,
+              persistence: { sessionId: 'plugin:{"version":1,"data":{"sessionId":"agy-sess"}}' },
+            }),
+          };
+        },
+      },
+    },
+  };
+  try {
+    // Turn 1: transcript unavailable (throws), ACP fallback supplies output tokens.
+    throwOnRead = true;
+    handlers.get("agent.turn_started")({ agent, turnId: "t1" }, context);
+    await Promise.resolve();
+    time = { wall: 106000, monotonic: 7000 };
+    lastUsage = { inputTokens: 100, cachedInputTokens: 50, outputTokens: 240, contextWindowUsedTokens: 150 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t1", outcome: { kind: "completed" } }, context);
+    let reading = await query({ agentId: agent.id }, context);
+    assert.equal(reading.status, "available");
+    assert.equal(reading.outputTokens, 240);
+    assert.equal(reading.tokensPerSecond, 40);
+
+    // Turn 2: stale carryover (only contextWindowUsedTokens changed) -> unavailable, retains Turn 1 reading.
+    throwOnRead = false;
+    transcriptResult = null;
+    handlers.get("agent.turn_started")({ agent, turnId: "t2" }, context);
+    time = { wall: 118000, monotonic: 19000 };
+    lastUsage = { inputTokens: 100, cachedInputTokens: 50, outputTokens: 240, contextWindowUsedTokens: 250 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t2", outcome: { kind: "completed" } }, context);
+    reading = await query({ agentId: agent.id }, context);
+    assert.equal(reading.status, "unavailable");
+    assert.equal(reading.tokensPerSecond, 40);
+    assert.equal(reading.completedAt, new Date(106000).toISOString());
+
+    // Turn 3: steered turn where transcript captures more than ACP last prompt -> Math.max.
+    transcriptResult = 360;
+    handlers.get("agent.turn_started")({ agent, turnId: "t3" }, context);
+    time = { wall: 124000, monotonic: 25000 };
+    lastUsage = { inputTokens: 150, cachedInputTokens: 100, outputTokens: 120 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t3", outcome: { kind: "completed" } }, context);
+    reading = await query({ agentId: agent.id }, context);
+    assert.equal(reading.status, "available");
+    assert.equal(reading.outputTokens, 360);
+    assert.equal(reading.tokensPerSecond, 60);
+
+    // Turn 4: updated input/cached counters with identical outputTokens still counts.
+    transcriptResult = null;
+    handlers.get("agent.turn_started")({ agent, turnId: "t4" }, context);
+    time = { wall: 130000, monotonic: 31000 };
+    lastUsage = { inputTokens: 220, cachedInputTokens: 140, outputTokens: 120 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t4", outcome: { kind: "completed" } }, context);
+    reading = await query({ agentId: agent.id }, context);
+    assert.equal(reading.status, "available");
+    assert.equal(reading.outputTokens, 120);
+    assert.equal(reading.tokensPerSecond, 20);
+  } finally {
+    remove();
+  }
 });

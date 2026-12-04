@@ -77,11 +77,11 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
         <Text style={{ color: theme.colors.foreground, fontSize: 24, fontWeight: "600" }}>Token history</Text>
         <Text style={{ color: theme.colors.foregroundMuted }}>{host.label} · Local CLI sessions · HKT (UTC+8)</Text>
       </View>
-      <View accessibilityRole="tablist" accessibilityLabel="Usage provider" style={{ flexDirection: "row", gap: 8 }}>
+      <View accessibilityRole="tablist" accessibilityLabel="Usage provider" style={{ flexDirection: "row", flexWrap: layout.compact ? "wrap" : "nowrap", gap: 8 }}>
         {providers.map(([id, label]) => (
           <Pressable key={id} accessibilityRole="tab" accessibilityLabel={label}
             accessibilityState={{ selected: provider === id }} onPress={() => setProvider(id)}
-            style={{ flex: layout.compact ? 1 : undefined, paddingHorizontal: 18, paddingVertical: 12,
+            style={{ flexGrow: layout.compact ? 1 : undefined, paddingHorizontal: layout.compact ? 12 : 18, paddingVertical: 12,
               borderBottomWidth: 2, borderBottomColor: provider === id ? theme.colors.accent : theme.colors.border }}>
             <Text style={{ color: provider === id ? theme.colors.accent : theme.colors.foregroundMuted,
               fontWeight: provider === id ? "600" : "400", textAlign: "center" }}>{label}</Text>

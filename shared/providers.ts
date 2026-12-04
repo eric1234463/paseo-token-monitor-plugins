@@ -7,15 +7,15 @@
  */
 export const providerSpecs = [
   // inputIncludesCache: whether the provider's reported input tokens already include cache
-  // reads (true: Codex/Devin report one blended input; false: Claude reports fresh input
-  // separately; null: no usable cache counters, ratio stays unknown).
+  // reads (true: Codex/Devin report one blended input; false: Claude/Antigravity report
+  // fresh input separately; null: no usable cache counters, ratio stays unknown).
   { id: "codex", label: "Codex", aliases: ["codex"], inputIncludesCache: true, history: true },
   { id: "claude", label: "Claude", aliases: ["claude"], inputIncludesCache: false, history: true },
   { id: "grok", label: "Grok", aliases: ["grok"], inputIncludesCache: null, history: true },
   // "devin" is the ACP provider id; "devin-ultrafast" is the plugin provider id. Same CLI, same logs.
   { id: "devin", label: "Devin", aliases: ["devin", "devin-ultrafast"], inputIncludesCache: true, history: true },
-  // Antigravity stores conversations as protobuf blobs with no readable token counters.
-  { id: "antigravity", label: "Antigravity", aliases: ["antigravity"], inputIncludesCache: null, history: false },
+  // Antigravity reads transcript.jsonl under brain/ and reports fresh inputTokens separately from cachedInputTokens.
+  { id: "antigravity", label: "Antigravity", aliases: ["antigravity"], inputIncludesCache: false, history: true },
 ] as const;
 
 export type SupportedProvider = (typeof providerSpecs)[number]["id"];

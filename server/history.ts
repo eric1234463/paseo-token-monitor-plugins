@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { dateBounds, hktDate } from "../shared/history";
@@ -25,6 +25,24 @@ function record(provider: SupportedProvider, model: unknown, time: unknown, tota
   const name = modelName(model);
   // SHORTCUT: fingerprint dedup for providers without request IDs; use request IDs when exposed.
   return { provider, model: name, timestamp: at, ...totals, id: id ?? `${provider}:${name}:${at}:${Object.values(totals).join(":")}` };
+}
+
+export function antigravityParser(sessionKey?: string) {
+  let lastModel: unknown;
+  return (value: unknown): UsageRecord | null => {
+    const row = object(value);
+    if (row.type !== "PLANNER_RESPONSE" && row.type !== "CHECKPOINT") return null;
+    if (row.status !== undefined && row.status !== "DONE") return null;
+    const model = typeof row.model === "string" && row.model.length > 0 ? (lastModel = row.model) : lastModel;
+    const input = count(row.input_tokens);
+    const cacheInput = count(row.cache_read_tokens);
+    const output = count(row.output_tokens);
+    if (input === null && cacheInput === null && output === null) return null;
+    const step = count(row.step_index);
+    return record("antigravity", model, row.created_at, {
+      input, cacheInput, totalInput: plus(input, cacheInput), output,
+    }, sessionKey && step !== null ? `antigravity:${sessionKey}:${step}` : undefined);
+  };
 }
 
 export function claudeRecord(value: unknown): UsageRecord | null {
@@ -169,6 +187,22 @@ export async function* files(directory: string, provider: SupportedProvider): As
     if (info?.isFile()) yield directory;
     return;
   }
+  if (spec.sessionSubpath) {
+    const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    });
+    for (const item of entries) {
+      if (!item.isDirectory()) continue;
+      const candidate = join(directory, item.name, spec.sessionSubpath);
+      const info = await stat(candidate).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      });
+      if (info?.isFile()) yield candidate;
+    }
+    return;
+  }
   const matches = spec.fileMatch ?? ((name: string) => name.endsWith(".jsonl"));
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
@@ -188,11 +222,16 @@ export async function readRecords(path: string, provider: SupportedProvider, sig
   if (kind === null) return [];
   const stream = createReadStream(path, { encoding: "utf8", signal });
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
-  const parse = kind === "codex" ? codexParser() : claudeRecord;
+  const parse = kind === "codex" ? codexParser()
+    : kind === "antigravity" ? antigravityParser(sessionId ?? basename(dirname(dirname(dirname(path)))))
+    : claudeRecord;
+  const pattern = kind === "codex" ? /"(turn_context|token_count)"/
+    : kind === "antigravity" ? /"(PLANNER_RESPONSE|CHECKPOINT)"/
+    : /"assistant"/;
   const records: UsageRecord[] = [];
   try {
     for await (const line of lines) {
-      if (!(kind === "codex" ? /"(turn_context|token_count)"/.test(line) : /"assistant"/.test(line))) continue;
+      if (!pattern.test(line)) continue;
       let value: unknown;
       try { value = JSON.parse(line); } catch { continue; } // An active JSONL file can end with an unfinished line.
       const row = parse(value);
@@ -250,6 +289,7 @@ export function createHistoryReader(signal: AbortSignal, roots: Record<Supported
         message: failed ? `${failed} history files could not be read; totals may be incomplete.`
           : !available ? "No readable token usage history found on this host."
           : provider === "grok" ? "Saved completed turns only; older sessions may not have usage.json."
+          : provider === "antigravity" ? "Retained local transcripts; older sessions without transcript.jsonl are excluded."
           : "Retained local session logs, including CLI sessions outside Paseo.",
       });
     }

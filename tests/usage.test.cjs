@@ -49,15 +49,22 @@ test("cache ratio follows provider token semantics and preserves a reported zero
   assert.equal(cacheRatio("codex", { inputTokens: 1000, cachedInputTokens: 800 }), 80);
   assert.equal(cacheRatio("claude", { inputTokens: 200, cachedInputTokens: 800 }), 80);
   assert.equal(cacheRatio("claude", { inputTokens: 0, cachedInputTokens: 800 }), 100);
+  assert.equal(cacheRatio("antigravity", { inputTokens: 200, cachedInputTokens: 800 }), 80);
+  assert.equal(cacheRatio("antigravity", { inputTokens: 0, cachedInputTokens: 800 }), 100);
   assert.equal(cacheRatio("codex", { inputTokens: 1000, cachedInputTokens: 0 }), 0);
+  assert.equal(cacheRatio("antigravity", { inputTokens: 1000, cachedInputTokens: 0 }), 0);
 });
 
 test("unknown or inconsistent cache counters never imply zero cache hits", () => {
-  for (const usage of [undefined, {}, { inputTokens: 1000 },
+  const invalid = [undefined, {}, { inputTokens: 1000 },
     { inputTokens: 0, cachedInputTokens: 0 }, { inputTokens: -1, cachedInputTokens: 0 },
     { inputTokens: Infinity, cachedInputTokens: 100 }, { inputTokens: 1000, cachedInputTokens: NaN },
-    { inputTokens: 1000, cachedInputTokens: -1 }, { inputTokens: 1000, cachedInputTokens: 1001 }]) {
+    { inputTokens: 1000, cachedInputTokens: -1 }];
+  for (const usage of [...invalid, { inputTokens: 1000, cachedInputTokens: 1001 }]) {
     assert.equal(cacheRatio("codex", usage), null);
+  }
+  for (const usage of invalid) {
+    assert.equal(cacheRatio("antigravity", usage), null);
   }
   assert.equal(cacheRatio("grok", { inputTokens: 1000, cachedInputTokens: 800 }), null);
   assert.equal(cacheRatio(null, { inputTokens: 1000, cachedInputTokens: 800 }), null);

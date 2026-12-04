@@ -251,7 +251,7 @@ export function CachePopover({ theme, layout, host, cacheStore, ...context }: Pl
     <View style={{ gap: 6 }}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Cache ratio · {cache === null ? "Not provided" : `${Math.round(cache)}%`}</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        Latest reported usage in this chat.{id === "claude" ? " Cache reads / (fresh input + cache reads); excludes cache writes." : id === "codex" ? " Cached input / total input tokens." : " Cache token semantics are not provided for this provider."}
+        Latest reported usage in this chat.{id === "claude" ? " Cache reads / (fresh input + cache reads); excludes cache writes." : id === "antigravity" ? " Cache reads / (fresh input + cache reads)." : id === "codex" || id === "devin" ? " Cached input / total input tokens." : " Cache token semantics are not provided for this provider."}
       </Text>
     </View>
     <CacheExpiry cacheStore={cacheStore} theme={theme} agentId={agentId} hostId={host.id} />

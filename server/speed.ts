@@ -1,6 +1,9 @@
+import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { performance } from "node:perf_hooks";
 import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { aggregateHistory, files, readRecords } from "./history";
 import { hktDate } from "../shared/history";
@@ -14,18 +17,30 @@ import { defaultRoots, serverProviders } from "./providers";
 type Roots = Record<SupportedProvider, string> & { codexArchive?: string };
 export { defaultRoots };
 
-// The devin-ultrafast plugin provider wraps the real CLI session id in a JSON envelope.
-export function devinSessionId(raw: string): string {
+// Plugin providers (Devin ultrafast, Antigravity) wrap the native session id in a JSON envelope.
+export function unwrapSessionId(raw: string): string {
   if (!raw.startsWith("plugin:")) return raw;
   try {
-    const inner = JSON.parse(raw.slice("plugin:".length))?.data?.sessionId;
+    const data = JSON.parse(raw.slice("plugin:".length))?.data;
+    const inner = data?.sessionId ?? data?.conversationId;
     return typeof inner === "string" && inner ? inner : raw;
   } catch { return raw; }
 }
+export { unwrapSessionId as devinSessionId };
 
 export async function sessionFile(provider: SupportedProvider, sessionId: string, signal: AbortSignal, roots: Roots) {
   if (!/^[a-zA-Z0-9_-]{1,200}$/.test(sessionId)) return null;
   const spec = serverProviders[provider];
+  if (spec.sessionSubpath) {
+    if (typeof roots[provider] !== "string") return null;
+    if (signal.aborted) throw new Error("Speed reading cancelled.");
+    const candidate = join(roots[provider], sessionId, spec.sessionSubpath);
+    const info = await stat(candidate).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    });
+    return info?.isFile() ? candidate : null;
+  }
   const directories = provider === "codex" && roots.codexArchive ? [roots.codex, roots.codexArchive] : [roots[provider]];
   for (const directory of directories) for await (const path of files(directory, provider)) {
     if (signal.aborted) throw new Error("Speed reading cancelled.");
@@ -38,14 +53,29 @@ export async function sessionFile(provider: SupportedProvider, sessionId: string
 
 export async function readTurnOutput(provider: SupportedProvider, sessionId: string, start: number, end: number,
   signal: AbortSignal, roots: Roots = defaultRoots): Promise<number | null> {
-  if (provider === "devin") sessionId = devinSessionId(sessionId);
+  if (provider === "devin" || provider === "antigravity") sessionId = unwrapSessionId(sessionId);
   const path = await sessionFile(provider, sessionId, signal, roots);
   if (!path) return null;
-  const records = (await readRecords(path, provider, signal, sessionId)).filter((row) => row.timestamp >= start && row.timestamp <= end);
-  const rows = aggregateHistory(records, hktDate(start), hktDate(end));
+  // Antigravity transcript timestamps truncate milliseconds to whole seconds.
+  const windowStart = provider === "antigravity" ? Math.floor(start / 1000) * 1000 : start;
+  const records = (await readRecords(path, provider, signal, sessionId))
+    .filter((row) => row.timestamp >= windowStart && row.timestamp <= end);
+  const rows = aggregateHistory(records, hktDate(windowStart), hktDate(end));
   if (!rows.length || rows.some((row) => row.output === null)) return null;
   const output = rows.reduce((sum, row) => sum + row.output!, 0);
   return Number.isSafeInteger(output) ? output : null;
+}
+
+export function acpTurnOutput(before: PaseoAgent["lastUsage"] | null | undefined,
+  after: PaseoAgent["lastUsage"] | null | undefined): number | null {
+  const out = after?.outputTokens;
+  if (typeof out !== "number" || !Number.isSafeInteger(out) || out < 0) return null;
+  // Paseo spreads lastUsage on usage_update, so unchanged counters after a turn mean stale carryover.
+  if (before?.outputTokens !== undefined
+    && after?.outputTokens === before.outputTokens
+    && after?.inputTokens === before.inputTokens
+    && after?.cachedInputTokens === before.cachedInputTokens) return null;
+  return out;
 }
 
 export async function readCompletedSpeed(provider: SupportedProvider, sessionId: string, signal: AbortSignal,
@@ -81,14 +111,35 @@ const empty = (status: SpeedReading["status"]): SpeedReading => ({
 export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   readOutput = readTurnOutput, clock = () => ({ wall: Date.now(), monotonic: performance.now() }),
   { readCompleted = readCompletedSpeed, store = createSpeedStore(undefined, signal) } = {}) {
-  const turns = new Map<string, { turnId: string | null; start: ReturnType<typeof clock>; reading: SpeedReading }>();
+  const turns = new Map<string, {
+    turnId: string | null;
+    start: ReturnType<typeof clock>;
+    reading: SpeedReading;
+    ended: boolean;
+    beforeUsage: PaseoAgent["lastUsage"] | null;
+    beforeResolved: boolean;
+  }>();
+  const lastSeenUsage = new Map<string, PaseoAgent["lastUsage"] | null>();
   const latest = new Map<string, { provider: SupportedProvider; sessionId: string; reading: SpeedReading | null }>();
   const completions = new Map<string, number>();
   let disposed = false;
   const release = [
-    server.on("agent.turn_started", ({ agent, turnId }) => {
-      if (!providerId(agent.provider) || signal.aborted) return;
-      turns.set(agent.id, { turnId, start: clock(), reading: empty("running") });
+    server.on("agent.turn_started", ({ agent, turnId }, context?: { paseo?: PaseoApi }) => {
+      const provider = providerId(agent.provider);
+      if (!provider || signal.aborted) return;
+      const beforeResolved = provider === "antigravity" && lastSeenUsage.has(agent.id);
+      const beforeUsage = beforeResolved ? (lastSeenUsage.get(agent.id) ?? null) : null;
+      const turn = { turnId, start: clock(), reading: empty("running"), ended: false, beforeUsage, beforeResolved };
+      turns.set(agent.id, turn);
+      if (provider === "antigravity" && !beforeResolved && context?.paseo) {
+        const ref = context.paseo.agents.ref(agent.id);
+        void ref.refresh().then(() => {
+          if (!turn.ended && !signal.aborted && turns.get(agent.id) === turn) {
+            turn.beforeUsage = ref.current()?.lastUsage ?? null;
+            turn.beforeResolved = true;
+          }
+        }).catch(() => {});
+      }
     }),
     server.on("agent.turn_ended", async ({ agent, turnId, outcome }, { paseo }) => {
       const turn = turns.get(agent.id);
@@ -96,15 +147,28 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
       if (outcome.kind === "completed") completions.set(agent.id, (completions.get(agent.id) ?? 0) + 1);
       if (!turn) { if (outcome.kind === "completed") latest.delete(agent.id); return; }
       if (turn.turnId !== turnId || turn.reading.status !== "running") return;
+      turn.ended = true;
       const end = clock();
       turn.reading = empty("unavailable");
-      if (outcome.kind !== "completed") return;
+      if (outcome.kind !== "completed") {
+        lastSeenUsage.delete(agent.id);
+        return;
+      }
       try {
         const ref = paseo.agents.ref(agent.id);
         await ref.refresh();
-        const sessionId = ref.current()?.persistence?.sessionId;
+        const currentAgent = ref.current();
+        const sessionId = currentAgent?.persistence?.sessionId;
         const provider = providerId(agent.provider);
-        const output = sessionId && provider ? await readOutput(provider, sessionId, turn.start.wall, end.wall, signal) : null;
+        const afterUsage = currentAgent?.lastUsage ?? null;
+        if (provider === "antigravity") lastSeenUsage.set(agent.id, afterUsage);
+        const transcriptOutput = sessionId && provider
+          ? await readOutput(provider, sessionId, turn.start.wall, end.wall, signal).catch(() => null)
+          : null;
+        const acpOutput = provider === "antigravity" && turn.beforeResolved ? acpTurnOutput(turn.beforeUsage, afterUsage) : null;
+        const output = transcriptOutput !== null && acpOutput !== null
+          ? Math.max(transcriptOutput, acpOutput)
+          : (transcriptOutput ?? acpOutput);
         const elapsedMs = end.monotonic - turn.start.monotonic;
         const tokensPerSecond = averageSpeed(output, elapsedMs);
         if (turns.get(agent.id) !== turn || signal.aborted) return;
@@ -120,7 +184,10 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
         // Missing or unreadable session usage must not become a zero-speed reading.
       }
     }),
-    server.on("agent.archived", ({ agent }) => { turns.delete(agent.id); }),
+    server.on("agent.archived", ({ agent }) => {
+      turns.delete(agent.id);
+      lastSeenUsage.delete(agent.id);
+    }),
   ];
   server.handle(speedRpc, async ({ agentId }, { paseo }) => {
     if (signal.aborted || disposed) return empty("waiting");
@@ -160,6 +227,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
     disposed = true;
     for (const remove of release) remove();
     turns.clear();
+    lastSeenUsage.clear();
     latest.clear();
     completions.clear();
   };

@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import type { SupportedProvider } from "../shared/providers";
 
 /** Reader implementations in server/history.ts; null = no readable local history. */
-export type ReaderKind = "claude" | "codex" | "grok" | "devin";
+export type ReaderKind = "claude" | "codex" | "grok" | "devin" | "antigravity";
 
 export interface ServerProvider {
   /** Root directory of session logs, or the database file itself for single-file providers. */
@@ -13,6 +13,8 @@ export interface ServerProvider {
   kind: ReaderKind | null;
   /** True when root is one file holding every session (readers filter rows by sessionId). */
   singleFile?: boolean;
+  /** Fixed relative file under <root>/<sessionId>/ (avoids deep recursive scans). */
+  sessionSubpath?: string;
   /** Which files under root carry usage; defaults to *.jsonl. */
   fileMatch?(name: string): boolean;
   /** Whether a log file belongs to a session; unused for single-file providers. */
@@ -44,8 +46,9 @@ export const serverProviders: Record<SupportedProvider, ServerProvider> = {
     singleFile: true,
   },
   antigravity: {
-    root: join(process.env.ANTIGRAVITY_HOME ?? join(homedir(), ".gemini", "antigravity-cli"), "conversations"),
-    kind: null,
+    root: join(process.env.ANTIGRAVITY_HOME ?? join(homedir(), ".gemini", "antigravity-cli"), "brain"),
+    kind: "antigravity",
+    sessionSubpath: join(".system_generated", "logs", "transcript.jsonl"),
   },
 };
 
