@@ -6,6 +6,7 @@ import { Pressable, Text, View } from "react-native";
 import { contextBreakdownRpc, contextPartLabels, contextPillLabel } from "../shared/context";
 import type { ContextBreakdown } from "../shared/context";
 import { formatHkt } from "../shared/usage";
+import { PopoverContainer } from "./popover";
 
 function useContextBreakdown(agentId: string, hostId: string) {
   const read = useRpc(contextBreakdownRpc);
@@ -71,7 +72,7 @@ function SkillsSection({ data, theme }: { data: ContextBreakdown; theme: PluginB
   );
 }
 
-export function ContextPopover({ theme, layout, host, ...context }: PluginButtonContentProps) {
+export function ContextPopover({ theme, layout, host, embedded = false, ...context }: PluginButtonContentProps & { embedded?: boolean }) {
   const agentId = context.context === "agent" ? context.agentId : "";
   const { data, isPending, isFetching, isError, refetch } = useContextBreakdown(agentId, host.id);
   const used = data?.usedTokens ?? null;
@@ -82,7 +83,7 @@ export function ContextPopover({ theme, layout, host, ...context }: PluginButton
   const overhead = data?.overheadTokens ?? null;
   const overheadPct = authoritative && overhead !== null ? Math.min(100, overhead / max! * 100) : null;
   return (
-    <View style={{ width: layout.compact ? "100%" : 320, gap: 12 }}>
+    <PopoverContainer compact={layout.compact} embedded={embedded}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>Context</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>This chat · {host.label}</Text>
       {isPending ? <Text style={{ color: theme.colors.foregroundMuted }}>Reading context…</Text> : null}
@@ -145,6 +146,6 @@ export function ContextPopover({ theme, layout, host, ...context }: PluginButton
           <Text style={{ color: theme.colors.foreground }}>{isFetching ? "Refreshing…" : "Refresh"}</Text>
         </Pressable>
       </View>
-    </View>
+    </PopoverContainer>
   );
 }

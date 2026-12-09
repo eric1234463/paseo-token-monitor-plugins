@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { CacheStore } from "./cache";
 import { ContextPopover } from "./context";
+import { POPOVER_PADDING, PopoverContainer } from "./popover";
 import { CachePopover, UsagePopover } from "./usage";
 
 const sections = ["Limits", "Speed", "Cache", "Context"] as const;
@@ -10,8 +11,19 @@ const sections = ["Limits", "Speed", "Cache", "Context"] as const;
 export function MobileUsagePopover(props: PluginButtonContentProps & { cacheStore: CacheStore }) {
   const [section, setSection] = useState<typeof sections[number]>("Limits");
   const { theme } = props;
-  return <View style={{ gap: 16 }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+  const header = (
+    <View
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        gap: 4,
+        paddingHorizontal: POPOVER_PADDING,
+        paddingTop: 4,
+        paddingBottom: POPOVER_PADDING,
+        borderBottomWidth: 1,
+        borderBottomColor: theme.colors.border,
+      }}
+    >
       {sections.map((label) => <Pressable key={label} accessibilityRole="tab"
         aria-selected={section === label} onPress={() => setSection(label)}
         style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: "center", borderRadius: 8,
@@ -19,8 +31,12 @@ export function MobileUsagePopover(props: PluginButtonContentProps & { cacheStor
         <Text style={{ color: section === label ? theme.colors.foreground : theme.colors.foregroundMuted }}>{label}</Text>
       </Pressable>)}
     </View>
-    {section === "Context" ? <ContextPopover {...props} />
-      : section === "Cache" ? <CachePopover {...props} />
-      : <UsagePopover {...props} section={section === "Speed" ? "tokens" : "limits"} />}
-  </View>;
+  );
+  return (
+    <PopoverContainer compact={props.layout.compact} header={header}>
+      {section === "Context" ? <ContextPopover {...props} embedded />
+        : section === "Cache" ? <CachePopover {...props} embedded />
+        : <UsagePopover {...props} section={section === "Speed" ? "tokens" : "limits"} embedded />}
+    </PopoverContainer>
+  );
 }

@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { buildResumePrompt } from "../shared/handoff";
+import { PopoverContainer } from "./popover";
 
 // Workspace-scoped: composer pills need an agentId, so they are absent on the
 // new-agent composer. A header button only needs a workspaceId and is therefore
@@ -70,7 +71,7 @@ export function ResumePopover({ theme, layout, host, ...context }: PluginButtonC
     backgroundColor: active ? theme.colors.surface2 : theme.colors.surface1,
   });
   return (
-    <View style={{ width: layout.compact ? "100%" : 320, gap: 12 }}>
+    <PopoverContainer compact={layout.compact}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>Resume previous agent</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         Type the previous agent id and confirm. A new agent is created in this workspace,
@@ -154,6 +155,6 @@ export function ResumePopover({ theme, layout, host, ...context }: PluginButtonC
       {createState === "error" && createError ? <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
         {createError}
       </Text> : null}
-    </View>
+    </PopoverContainer>
   );
 }

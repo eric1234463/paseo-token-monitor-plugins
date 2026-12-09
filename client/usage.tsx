@@ -9,6 +9,7 @@ import { PROMPT_CACHE_TTL_MS, cachePillLabel, cacheRemainingMs, formatCountdown,
 import type { Usage, UsageWindow } from "../shared/usage";
 import { buildResumePrompt, handoffTriggerSummary } from "../shared/handoff";
 import type { CacheStore } from "./cache";
+import { PopoverContainer } from "./popover";
 import { speedLabel, speedRpc } from "../shared/speed";
 import { ONE_HOUR_CACHE_TTL_MS, cacheTtlRpc } from "../shared/cache";
 
@@ -242,12 +243,12 @@ function GatewayWarning({ usage, agentId, theme }: { usage: Usage | null; agentI
   );
 }
 
-export function CachePopover({ theme, layout, host, cacheStore, ...context }: PluginButtonContentProps & { cacheStore: CacheStore }) {
+export function CachePopover({ theme, layout, host, cacheStore, embedded = false, ...context }: PluginButtonContentProps & { cacheStore: CacheStore; embedded?: boolean }) {
   const agentId = context.context === "agent" ? context.agentId : "";
   const provider = useAgent(agentId, (agent) => agent.provider);
   const id = provider ? providerId(provider) : null;
   const cache = useSyncExternalStore(cacheStore.subscribe, cacheStore.getSnapshot, cacheStore.getSnapshot).ratio;
-  return <View style={{ width: layout.compact ? "100%" : 320, gap: 12 }}>
+  return <PopoverContainer compact={layout.compact} embedded={embedded}>
     <View style={{ gap: 6 }}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Cache ratio · {cache === null ? "Not provided" : `${Math.round(cache)}%`}</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
@@ -255,17 +256,17 @@ export function CachePopover({ theme, layout, host, cacheStore, ...context }: Pl
       </Text>
     </View>
     <CacheExpiry cacheStore={cacheStore} theme={theme} agentId={agentId} hostId={host.id} />
-  </View>;
+  </PopoverContainer>;
 }
 
-export function UsagePopover({ theme, layout, host, section, ...context }: PluginButtonContentProps & { section: UsageSection }) {
+export function UsagePopover({ theme, layout, host, section, embedded = false, ...context }: PluginButtonContentProps & { section: UsageSection; embedded?: boolean }) {
   const agentId = context.context === "agent" ? context.agentId : "";
   const { usage, isPending, isFetching, isError, refetch, data } = useUsage(agentId, host.id);
   const speed = useSpeed(agentId, host.id);
   const { fiveHour, weekly } = quotaWindows(usage?.status === "available" ? usage : null);
   const extras = usage?.status === "available" ? usage.windows.filter((window) => window !== fiveHour && window !== weekly) : [];
   return (
-    <View style={{ width: layout.compact ? "100%" : 320, gap: 12 }}>
+    <PopoverContainer compact={layout.compact} embedded={embedded}>
       <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>{usage?.displayName ?? "Provider"} {section === "limits" ? "limits" : "tokens"}</Text>
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {section === "limits" ? "Account usage across chats" : "This chat"} · {host.label}{section === "limits" && usage?.planLabel ? ` · ${usage.planLabel}` : ""}
@@ -308,6 +309,6 @@ export function UsagePopover({ theme, layout, host, section, ...context }: Plugi
           <Text style={{ color: theme.colors.foreground }}>{isFetching || speed.isFetching ? "Refreshing…" : "Refresh"}</Text>
         </Pressable>
       </View>
-    </View>
+    </PopoverContainer>
   );
 }
