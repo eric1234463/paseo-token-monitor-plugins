@@ -3,7 +3,7 @@ import { basename, dirname, join } from "node:path";
 import type { SupportedProvider } from "../shared/providers";
 
 /** Reader implementations in server/history.ts; null = no readable local history. */
-export type ReaderKind = "claude" | "codex" | "grok" | "devin" | "antigravity";
+export type ReaderKind = "claude" | "codex" | "grok" | "devin" | "antigravity" | "pi";
 
 export interface ServerProvider {
   /** Root directory of session logs, or the database file itself for single-file providers. */
@@ -49,6 +49,11 @@ export const serverProviders: Record<SupportedProvider, ServerProvider> = {
     root: join(process.env.ANTIGRAVITY_HOME ?? join(homedir(), ".gemini", "antigravity-cli"), "brain"),
     kind: "antigravity",
     sessionSubpath: join(".system_generated", "logs", "transcript.jsonl"),
+  },
+  pi: {
+    root: join(process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent"), "sessions"),
+    kind: "pi",
+    sessionMatch: (path, sessionId) => basename(path).endsWith(`_${sessionId}.jsonl`),
   },
 };
 

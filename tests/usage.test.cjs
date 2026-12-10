@@ -51,8 +51,11 @@ test("cache ratio follows provider token semantics and preserves a reported zero
   assert.equal(cacheRatio("claude", { inputTokens: 0, cachedInputTokens: 800 }), 100);
   assert.equal(cacheRatio("antigravity", { inputTokens: 200, cachedInputTokens: 800 }), 80);
   assert.equal(cacheRatio("antigravity", { inputTokens: 0, cachedInputTokens: 800 }), 100);
+  assert.equal(cacheRatio("pi", { inputTokens: 200, cachedInputTokens: 800 }), 80);
+  assert.equal(cacheRatio("pi", { inputTokens: 0, cachedInputTokens: 800 }), 100);
   assert.equal(cacheRatio("codex", { inputTokens: 1000, cachedInputTokens: 0 }), 0);
   assert.equal(cacheRatio("antigravity", { inputTokens: 1000, cachedInputTokens: 0 }), 0);
+  assert.equal(cacheRatio("pi", { inputTokens: 1000, cachedInputTokens: 0 }), 0);
 });
 
 test("unknown or inconsistent cache counters never imply zero cache hits", () => {
@@ -65,6 +68,7 @@ test("unknown or inconsistent cache counters never imply zero cache hits", () =>
   }
   for (const usage of invalid) {
     assert.equal(cacheRatio("antigravity", usage), null);
+    assert.equal(cacheRatio("pi", usage), null);
   }
   assert.equal(cacheRatio("grok", { inputTokens: 1000, cachedInputTokens: 800 }), null);
   assert.equal(cacheRatio(null, { inputTokens: 1000, cachedInputTokens: 800 }), null);
@@ -105,7 +109,9 @@ test("provider/model selections match exactly and reset times display in HKT", (
   assert.equal(providerId("codex/gpt-6-sol"), "codex");
   assert.equal(providerId("claude"), "claude");
   assert.equal(providerId("grok/grok-code"), "grok");
-  assert.equal(providerId("pi/grok"), null);
+  assert.equal(providerId("pi"), "pi");
+  assert.equal(providerId("pi/gemini-4-neon"), "pi");
+  assert.equal(providerId("unknown/model"), null);
   assert.equal(providerId("devin/swe-2-1"), "devin");
   assert.equal(providerId("devin-ultrafast/swe-2-1-lightning"), "devin");
   assert.equal(providerId("antigravity"), "antigravity");

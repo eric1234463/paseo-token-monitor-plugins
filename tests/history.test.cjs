@@ -4,7 +4,7 @@ const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { dateBounds, periodRange, dailySeries } = require("../.test-build/shared/history.js");
-const { antigravityParser, claudeRecord, codexParser, grokRecords, aggregateHistory, aggregateDailyHistory, createHistoryReader } = require("../.test-build/server/history.js");
+const { antigravityParser, claudeRecord, codexParser, grokRecords, piRecord, aggregateHistory, aggregateDailyHistory, createHistoryReader } = require("../.test-build/server/history.js");
 
 const claude = (id, at, output = 10, model = "claude-sonnet") => ({
   type: "assistant", timestamp: at,
@@ -256,5 +256,58 @@ test("Antigravity history reader scans only .system_generated/logs/transcript.js
     assert.equal(source.files, 1);
     assert.deepEqual(report.rows, [{ provider: "antigravity", model: "gemini-pro", input: 150, cacheInput: 300, totalInput: 450, output: 40 }]);
     assert.deepEqual(report.days, [{ provider: "antigravity", date: "2026-09-30", input: 150, cacheInput: 300, totalInput: 450, output: 40, totalTokens: 490 }]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Pi record parser counts fresh input + cacheWrite, preserves cacheRead, ignores non-assistant/zero rows, and deduplicates per session", () => {
+  assert.equal(piRecord({ type: "session", id: "s1", timestamp: "2026-09-30T01:00:00Z" }, "s1"), null);
+  assert.equal(piRecord({ type: "message", id: "u1", timestamp: "2026-09-30T01:00:00Z", message: { role: "user", content: "hi" } }, "s1"), null);
+  assert.equal(piRecord({ type: "message", id: "z1", timestamp: "2026-09-30T01:00:00Z", message: { role: "assistant", model: "glm-5", usage: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 } } }, "s1"), null);
+  const first = piRecord({
+    type: "message", id: "a1", timestamp: "2026-09-30T01:00:01Z",
+    message: { role: "assistant", provider: "opencode-go", model: "claude-haiku-5-5", usage: { input: 10, cacheWrite: 90, cacheRead: 200, output: 30 } },
+  }, "s1");
+  const duplicate = piRecord({
+    type: "message", id: "a1", timestamp: "2026-09-30T01:00:01Z",
+    message: { role: "assistant", provider: "opencode-go", model: "claude-haiku-5-5", usage: { input: 10, cacheWrite: 90, cacheRead: 200, output: 99 } },
+  }, "s1");
+  const otherSessionSameId = piRecord({
+    type: "message", id: "a1", timestamp: "2026-09-30T01:00:02Z",
+    message: { role: "assistant", provider: "google-ai-ultra", model: "gemini-4-neon", usage: { input: 50, cacheRead: 150, output: 20 } },
+  }, "s2");
+  assert.deepEqual([first.provider, first.model, first.input, first.cacheInput, first.totalInput, first.output],
+    ["pi", "claude-haiku-5-5", 100, 200, 300, 30]);
+  assert.deepEqual([otherSessionSameId.provider, otherSessionSameId.model, otherSessionSameId.input, otherSessionSameId.cacheInput, otherSessionSameId.totalInput, otherSessionSameId.output],
+    ["pi", "gemini-4-neon", 50, 150, 200, 20]);
+  const rows = aggregateHistory([first, duplicate, otherSessionSameId], "2026-09-30", "2026-09-30");
+  assert.deepEqual(rows, [
+    { provider: "pi", model: "claude-haiku-5-5", input: 100, cacheInput: 200, totalInput: 300, output: 99 },
+    { provider: "pi", model: "gemini-4-neon", input: 50, cacheInput: 150, totalInput: 200, output: 20 },
+  ]);
+});
+
+test("Pi history reader scans nested session JSONL files", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "paseo-history-pi-"));
+  const roots = {
+    claude: join(directory, "no-claude"),
+    codex: join(directory, "no-codex"),
+    grok: join(directory, "no-grok"),
+    devin: join(directory, "no-devin"),
+    antigravity: join(directory, "no-agy"),
+    pi: join(directory, "pi-sessions"),
+  };
+  try {
+    await mkdir(join(roots.pi, "--Users-test-project--"), { recursive: true });
+    await writeFile(join(roots.pi, "--Users-test-project--", "2026-09-30T01-00-00-000Z_sess-pi-1.jsonl"), [
+      JSON.stringify({ type: "session", version: 3, id: "sess-pi-1", timestamp: "2026-09-30T01:00:00.000Z" }),
+      JSON.stringify({ type: "message", id: "m1", timestamp: "2026-09-30T01:00:01.000Z", message: { role: "assistant", model: "gemini-4-neon", usage: { input: 100, cacheWrite: 0, cacheRead: 200, output: 30 } } }),
+      JSON.stringify({ type: "message", id: "m2", timestamp: "2026-09-30T01:00:02.000Z", message: { role: "assistant", model: "gemini-4-neon", usage: { input: 50, cacheWrite: 50, cacheRead: 100, output: 20 } } }),
+    ].join("\n"));
+    const report = await createHistoryReader(new AbortController().signal, roots)({ from: "2026-09-30", to: "2026-09-30" });
+    const source = report.sources.find(s => s.provider === "pi");
+    assert.equal(source.status, "available");
+    assert.equal(source.files, 1);
+    assert.deepEqual(report.rows, [{ provider: "pi", model: "gemini-4-neon", input: 200, cacheInput: 300, totalInput: 500, output: 50 }]);
+    assert.deepEqual(report.days, [{ provider: "pi", date: "2026-09-30", input: 200, cacheInput: 300, totalInput: 500, output: 50, totalTokens: 550 }]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

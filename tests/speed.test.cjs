@@ -62,7 +62,7 @@ test("turn throughput uses output only and preserves reported zero without inven
 
 test("matching session and exact turn timestamps count every request once across all supported providers", async () => {
   const directory = await mkdtemp(join(tmpdir(), "token-speed-"));
-  const roots = Object.fromEntries(["codex", "claude", "grok"].map((provider) => [provider, join(directory, provider)]));
+  const roots = Object.fromEntries(["codex", "claude", "grok", "pi"].map((provider) => [provider, join(directory, provider)]));
   const start = Date.parse("2026-09-30T01:00:00Z");
   const end = start + 60000;
   const token = (offset, output) => ({ type: "event_msg", timestamp: new Date(start + offset).toISOString(), payload: {
@@ -83,10 +83,21 @@ test("matching session and exact turn timestamps count every request once across
       "grok-two": { inputTokens: 100, cachedReadTokens: 0, outputTokens: 30 },
     } })) };
     await writeFile(join(roots.grok, "session-one", "usage.json"), JSON.stringify(grok));
+    await mkdir(join(roots.pi, "--Users-test--"), { recursive: true });
+    const piMessage = (id, offset, output) => ({ type: "message", id, timestamp: new Date(start + offset).toISOString(), message: {
+      role: "assistant", model: "gemini-4-neon", usage: { input: 10, cacheWrite: 0, cacheRead: 0, output },
+    } });
+    await writeFile(join(roots.pi, "--Users-test--", "2026-09-30T01-00-00-000Z_session-one.jsonl"), [
+      piMessage("old", -1000, 99), piMessage("a", 1000, 20), piMessage("a", 2000, 40), piMessage("b", 60000, 30), piMessage("later", 61000, 99),
+    ].map(JSON.stringify).join("\n"));
+    await writeFile(join(roots.pi, "--Users-test--", "2026-09-30T01-00-00-000Z_other-session.jsonl"), JSON.stringify(piMessage("x", 1000, 1000000)));
     const signal = new AbortController().signal;
     assert.equal(await readTurnOutput("codex", "session-one", start, end, signal, roots), 100);
     assert.equal(await readTurnOutput("claude", "session-one", start, end, signal, roots), 50);
     assert.equal(await readTurnOutput("grok", "session-one", start, end, signal, roots), 50);
+    assert.equal(await readTurnOutput("pi", "session-one", start, end, signal, roots), 70);
+    assert.equal(await readTurnOutput("pi", "missing", start, end, signal, roots), null);
+    assert.equal(await readTurnOutput("pi", "../session-one", start, end, signal, roots), null);
     assert.equal(await readTurnOutput("codex", "missing", start, end, signal, roots), null);
     assert.equal(await readTurnOutput("codex", "../session-one", start, end, signal, roots), null);
     assert.equal(await readTurnOutput("codex", "session-one", end + 100000, end + 200000, signal, roots), null);

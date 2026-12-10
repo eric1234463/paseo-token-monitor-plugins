@@ -57,6 +57,20 @@ export function claudeRecord(value: unknown): UsageRecord | null {
   }, typeof message.id === "string" ? `claude:${message.id}` : undefined);
 }
 
+export function piRecord(value: unknown, sessionKey?: string): UsageRecord | null {
+  const row = object(value);
+  const message = object(row.message);
+  if (row.type !== "message" || message.role !== "assistant" || !message.usage) return null;
+  const usage = object(message.usage);
+  const freshInput = count(usage.input);
+  const cacheWrite = count(usage.cacheWrite);
+  const input = freshInput !== null && cacheWrite !== null ? count(freshInput + cacheWrite) : freshInput;
+  const cacheInput = count(usage.cacheRead);
+  return record("pi", message.model, row.timestamp, {
+    input, cacheInput, totalInput: plus(input, cacheInput), output: count(usage.output),
+  }, sessionKey && typeof row.id === "string" && row.id ? `pi:${sessionKey}:${row.id}` : undefined);
+}
+
 export function codexParser() {
   let model: unknown;
   let previous: { input: number | null; cached: number | null; output: number | null } | undefined;
@@ -224,6 +238,7 @@ export async function readRecords(path: string, provider: SupportedProvider, sig
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   const parse = kind === "codex" ? codexParser()
     : kind === "antigravity" ? antigravityParser(sessionId ?? basename(dirname(dirname(dirname(path)))))
+    : kind === "pi" ? (value: unknown) => piRecord(value, sessionId ?? basename(path, ".jsonl"))
     : claudeRecord;
   const pattern = kind === "codex" ? /"(turn_context|token_count)"/
     : kind === "antigravity" ? /"(PLANNER_RESPONSE|CHECKPOINT)"/

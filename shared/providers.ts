@@ -16,6 +16,8 @@ export const providerSpecs = [
   { id: "devin", label: "Devin", aliases: ["devin", "devin-ultrafast"], inputIncludesCache: true, history: true },
   // Antigravity reads transcript.jsonl under brain/ and reports fresh inputTokens separately from cachedInputTokens.
   { id: "antigravity", label: "Antigravity", aliases: ["antigravity"], inputIncludesCache: false, history: true },
+  // Pi stores per-turn JSONL sessions under ~/.pi/agent/sessions and reports fresh input separately from cache reads.
+  { id: "pi", label: "Pi", aliases: ["pi"], inputIncludesCache: false, history: true },
 ] as const;
 
 export type SupportedProvider = (typeof providerSpecs)[number]["id"];
