@@ -10,7 +10,7 @@ import type { Usage, UsageWindow } from "../shared/usage";
 import { buildResumePrompt, handoffTriggerSummary } from "../shared/handoff";
 import type { CacheStore } from "./cache";
 import { PopoverContainer } from "./popover";
-import { speedLabel, speedRpc } from "../shared/speed";
+import { speedLabel, speedRpc, ttftLabel } from "../shared/speed";
 import { ONE_HOUR_CACHE_TTL_MS, cacheTtlRpc } from "../shared/cache";
 
 function useCacheTtl(agentId: string, hostId: string, updatedAtMs: number | null) {
@@ -284,14 +284,17 @@ export function UsagePopover({ theme, layout, host, section, embedded = false, .
       {usage?.sourceLabel ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{usage.sourceLabel}</Text> : null}
       </> : <>
       <View style={{ gap: 6 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{speedLabel(speed.isError ? null : speed.data?.tokensPerSecond ?? null)}</Text>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 12 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{speedLabel(speed.isError ? null : speed.data?.tokensPerSecond ?? null)}</Text>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{ttftLabel(speed.isError ? null : speed.data?.ttftMs ?? null)}</Text>
+        </View>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Output tokens / full turn time, including tool and permission waits.
+          Output tokens / full turn time (including tool and permission waits). TTFT measures turn start to first model output.
         </Text>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {speed.isError ? "Could not refresh turn speed."
             : speed.data?.completedAt ? `Last completed turn · ${speed.data.outputTokens?.toLocaleString()} output tokens · ${((speed.data.elapsedMs ?? 0) / 1000).toFixed(1)}s · Completed ${formatHkt(speed.data.completedAt)}`
-            : speed.data?.status === "running" ? "No completed reading yet. Available after this turn completes."
+            : speed.data?.status === "running" ? (speed.data.ttftMs != null ? "First token received; throughput available after this turn completes." : "No completed reading yet. Available after this turn completes.")
             : speed.data?.status === "unavailable" ? "This turn did not complete or matching token usage is unavailable."
             : "No completed turn with matching token usage and duration is available."}
         </Text>
@@ -302,7 +305,7 @@ export function UsagePopover({ theme, layout, host, section, embedded = false, .
       </>}
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }}>
-          {section === "limits" ? `Updated ${formatHkt(usage?.fetchedAt ?? data?.fetchedAt)}` : "tok/s = Avg output"}
+          {section === "limits" ? `Updated ${formatHkt(usage?.fetchedAt ?? data?.fetchedAt)}` : "tok/s = Avg output · TTFT = First output"}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel="Refresh provider usage" disabled={isFetching || speed.isFetching}
           onPress={() => { void refetch(); void speed.refetch(); }} style={{ padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface2 }}>

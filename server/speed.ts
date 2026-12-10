@@ -1,4 +1,5 @@
 import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
+import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { performance } from "node:perf_hooks";
 import { createReadStream } from "node:fs";
@@ -78,6 +79,14 @@ export function acpTurnOutput(before: PaseoAgent["lastUsage"] | null | undefined
   return out;
 }
 
+export function isFirstTokenItem(item: AgentTimelineItem | null | undefined): boolean {
+  if (!item) return false;
+  if (item.type === "reasoning" || item.type === "assistant_message") {
+    return typeof item.text === "string" && item.text.length > 0;
+  }
+  return item.type === "tool_call";
+}
+
 export async function readCompletedSpeed(provider: SupportedProvider, sessionId: string, signal: AbortSignal,
   roots: Roots = defaultRoots): Promise<SpeedReading | null> {
   if (provider !== "codex") return null;
@@ -101,11 +110,11 @@ export async function readCompletedSpeed(provider: SupportedProvider, sessionId:
   const output = await readTurnOutput(provider, sessionId, latest.end - latest.elapsedMs, latest.end, signal, roots);
   const tokensPerSecond = averageSpeed(output, latest.elapsedMs);
   return tokensPerSecond === null ? null : { status: "available", tokensPerSecond, outputTokens: output,
-    elapsedMs: latest.elapsedMs, completedAt: new Date(latest.end).toISOString() };
+    elapsedMs: latest.elapsedMs, ttftMs: null, completedAt: new Date(latest.end).toISOString() };
 }
 
-const empty = (status: SpeedReading["status"]): SpeedReading => ({
-  status, tokensPerSecond: null, outputTokens: null, elapsedMs: null, completedAt: null,
+const empty = (status: SpeedReading["status"], ttftMs: number | null = null): SpeedReading => ({
+  status, tokensPerSecond: null, outputTokens: null, elapsedMs: null, ttftMs, completedAt: null,
 });
 
 export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
@@ -114,6 +123,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   const turns = new Map<string, {
     turnId: string | null;
     start: ReturnType<typeof clock>;
+    ttftMs: number | null;
     reading: SpeedReading;
     ended: boolean;
     beforeUsage: PaseoAgent["lastUsage"] | null;
@@ -122,14 +132,54 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   const lastSeenUsage = new Map<string, PaseoAgent["lastUsage"] | null>();
   const latest = new Map<string, { provider: SupportedProvider; sessionId: string; reading: SpeedReading | null }>();
   const completions = new Map<string, number>();
+  const timelineSubs = new Map<string, () => void>();
   let disposed = false;
+  const ensureTimeline = (agentId: string, paseo?: PaseoApi) => {
+    if (disposed || signal.aborted || timelineSubs.has(agentId)) return;
+    const ref = paseo?.agents?.ref?.(agentId);
+    if (!ref || typeof ref.timeline?.subscribe !== "function") return;
+    try {
+      const sub = ref.timeline.subscribe((message) => {
+        if (disposed || signal.aborted || message.event.type !== "timeline") return;
+        const turn = turns.get(agentId);
+        if (!turn || turn.ended || turn.ttftMs !== null) return;
+        if (turn.turnId && message.event.turnId && message.event.turnId !== turn.turnId) return;
+        if (!isFirstTokenItem(message.event.item)) return;
+        const ttft = clock().monotonic - turn.start.monotonic;
+        if (Number.isFinite(ttft) && ttft >= 0) {
+          turn.ttftMs = ttft;
+          if (turn.reading.status === "running") turn.reading = empty("running", ttft);
+        }
+      });
+      if (sub?.ready) void sub.ready.catch(() => {});
+      timelineSubs.set(agentId, () => {
+        try {
+          if (typeof sub?.release === "function") void sub.release().catch(() => {});
+          else if (typeof sub === "function") sub();
+        } catch {}
+      });
+    } catch {
+      // Timeline subscription is optional; speed measurement still works without it.
+    }
+  };
+  const releaseTimeline = (agentId: string) => {
+    const releaseSub = timelineSubs.get(agentId);
+    if (!releaseSub) return;
+    timelineSubs.delete(agentId);
+    releaseSub();
+  };
   const release = [
+    server.on("agent.created", ({ agent }, context?: { paseo?: PaseoApi }) => {
+      if (!providerId(agent.provider) || signal.aborted) return;
+      ensureTimeline(agent.id, context?.paseo);
+    }),
     server.on("agent.turn_started", ({ agent, turnId }, context?: { paseo?: PaseoApi }) => {
       const provider = providerId(agent.provider);
       if (!provider || signal.aborted) return;
+      ensureTimeline(agent.id, context?.paseo);
       const beforeResolved = provider === "antigravity" && lastSeenUsage.has(agent.id);
       const beforeUsage = beforeResolved ? (lastSeenUsage.get(agent.id) ?? null) : null;
-      const turn = { turnId, start: clock(), reading: empty("running"), ended: false, beforeUsage, beforeResolved };
+      const turn = { turnId, start: clock(), ttftMs: null, reading: empty("running"), ended: false, beforeUsage, beforeResolved };
       turns.set(agent.id, turn);
       if (provider === "antigravity" && !beforeResolved && context?.paseo) {
         const ref = context.paseo.agents.ref(agent.id);
@@ -174,7 +224,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
         if (turns.get(agent.id) !== turn || signal.aborted) return;
         turn.reading = tokensPerSecond === null ? empty("unavailable") : {
           status: "available", tokensPerSecond, outputTokens: output,
-          elapsedMs, completedAt: new Date(end.wall).toISOString(),
+          elapsedMs, ttftMs: turn.ttftMs, completedAt: new Date(end.wall).toISOString(),
         };
         if (turn.reading.status === "available" && provider && sessionId) {
           latest.set(agent.id, { provider, sessionId, reading: turn.reading });
@@ -184,9 +234,13 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
         // Missing or unreadable session usage must not become a zero-speed reading.
       }
     }),
+    server.on("agent.closed", ({ agent }) => {
+      releaseTimeline(agent.id);
+    }),
     server.on("agent.archived", ({ agent }) => {
       turns.delete(agent.id);
       lastSeenUsage.delete(agent.id);
+      releaseTimeline(agent.id);
     }),
   ];
   server.handle(speedRpc, async ({ agentId }, { paseo }) => {
@@ -199,6 +253,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
       const agent = ref.current();
       const provider = agent && providerId(agent.provider);
       const sessionId = agent?.persistence?.sessionId;
+      if (provider) ensureTimeline(agentId, paseo);
       if (provider && sessionId) {
         let saved = latest.get(agentId);
         if (!saved || saved.provider !== provider || saved.sessionId !== sessionId) {
@@ -226,6 +281,8 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   return () => {
     disposed = true;
     for (const remove of release) remove();
+    for (const releaseSub of timelineSubs.values()) releaseSub();
+    timelineSubs.clear();
     turns.clear();
     lastSeenUsage.clear();
     latest.clear();

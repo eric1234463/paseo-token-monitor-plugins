@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
-const { averageSpeed, speedLabel } = require("../.test-build/shared/speed.js");
-const { acpTurnOutput, devinSessionId, unwrapSessionId, readTurnOutput, readCompletedSpeed, registerSpeed } = require("../.test-build/server/speed.js");
+const { averageSpeed, formatTtft, speedLabel, ttftLabel } = require("../.test-build/shared/speed.js");
+const { acpTurnOutput, devinSessionId, isFirstTokenItem, unwrapSessionId, readTurnOutput, readCompletedSpeed, registerSpeed } = require("../.test-build/server/speed.js");
 
 test("Codex completed speed recovers after reload from exact duration and all output requests, ignoring a later running turn", async () => {
   const directory = await mkdtemp(join(tmpdir(), "token-speed-recovery-"));
@@ -34,7 +34,7 @@ test("Codex completed speed recovers after reload from exact duration and all ou
 test("completed speed cache survives a new monitor and rejects corrupt data or another provider session", async () => {
   const { createSpeedStore } = require("../.test-build/server/speed-store.js");
   const directory = await mkdtemp(join(tmpdir(), "token-speed-store-"));
-  const reading = { status: "available", outputTokens: 300, elapsedMs: 6000, tokensPerSecond: 50, completedAt: "2026-09-30T01:00:06Z" };
+  const reading = { status: "available", outputTokens: 300, elapsedMs: 6000, tokensPerSecond: 50, ttftMs: 850, completedAt: "2026-09-30T01:00:06Z" };
   try {
     await createSpeedStore(directory).save("agent-one", "claude", "session-one", reading);
     const restored = createSpeedStore(directory);
@@ -42,9 +42,13 @@ test("completed speed cache survives a new monitor and rejects corrupt data or a
     assert.equal(await restored.read("agent-one", "codex", "session-one"), null);
     assert.equal(await restored.read("agent-one", "claude", "session-two"), null);
     assert.equal(await restored.read("../agent-one", "claude", "session-one"), null);
-    const newer = { ...reading, outputTokens: 600, tokensPerSecond: 100, completedAt: "2026-09-30T01:01:06Z" };
+    const newer = { ...reading, outputTokens: 600, tokensPerSecond: 100, ttftMs: 420, completedAt: "2026-09-30T01:01:06Z" };
     await Promise.all([restored.save("agent-one", "claude", "session-one", reading), restored.save("agent-one", "claude", "session-one", newer)]);
     assert.deepEqual(await restored.read("agent-one", "claude", "session-one"), newer);
+    // Legacy cache entry written before ttftMs existed defaults ttftMs to null.
+    const legacy = { provider: "claude", sessionId: "session-one", reading: { status: "available", outputTokens: 300, elapsedMs: 6000, tokensPerSecond: 50, completedAt: "2026-09-30T01:00:06Z" } };
+    await writeFile(join(directory, "agent-one.json"), JSON.stringify(legacy));
+    assert.deepEqual(await restored.read("agent-one", "claude", "session-one"), { ...legacy.reading, ttftMs: null });
     await writeFile(join(directory, "agent-one.json"), "invalid JSON");
     assert.equal(await restored.read("agent-one", "claude", "session-one"), null);
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -58,6 +62,115 @@ test("turn throughput uses output only and preserves reported zero without inven
   }
   assert.equal(speedLabel(null), "Avg — tok/s");
   assert.equal(speedLabel(50.125), "Avg 50.1 tok/s");
+  assert.equal(formatTtft(null), "—");
+  assert.equal(formatTtft(-1), "—");
+  assert.equal(formatTtft(Infinity), "—");
+  assert.equal(formatTtft(0), "0ms");
+  assert.equal(formatTtft(420.4), "420ms");
+  assert.equal(formatTtft(999.6), "1.00s");
+  assert.equal(formatTtft(1234), "1.23s");
+  assert.equal(formatTtft(12340), "12.3s");
+  assert.equal(ttftLabel(null), "TTFT —");
+  assert.equal(ttftLabel(1234), "TTFT 1.23s");
+});
+
+test("TTFT measures first model output from live timeline events, ignores non-model items, and releases subscriptions", async () => {
+  assert.equal(isFirstTokenItem({ type: "reasoning", text: "hmm" }), true);
+  assert.equal(isFirstTokenItem({ type: "assistant_message", text: "hi" }), true);
+  assert.equal(isFirstTokenItem({ type: "tool_call", callId: "c1", name: "read", detail: { type: "read", filePath: "a.ts" }, status: "running", error: null }), true);
+  assert.equal(isFirstTokenItem({ type: "reasoning", text: "" }), false);
+  assert.equal(isFirstTokenItem({ type: "assistant_message", text: "" }), false);
+  assert.equal(isFirstTokenItem({ type: "user_message", text: "prompt" }), false);
+  assert.equal(isFirstTokenItem({ type: "notification", level: "info", message: "note" }), false);
+  assert.equal(isFirstTokenItem(null), false);
+
+  const handlers = new Map();
+  let query;
+  let time = { wall: 200000, monotonic: 5000 };
+  let streamHandler = null;
+  let subscribeCount = 0;
+  let releaseCount = 0;
+  const saved = new Map();
+  const lifetime = new AbortController();
+  const remove = registerSpeed({
+    on(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+    handle(_contract, handler) { query = handler; },
+  }, lifetime.signal, async () => 200, () => ({ ...time }), {
+    readCompleted: async () => null,
+    store: { read: async (id) => saved.get(id) ?? null, save: async (id, _p, _s, reading) => { saved.set(id, reading); } },
+  });
+  const agent = { id: "agent-ttft", provider: "claude" };
+  const context = {
+    paseo: {
+      agents: {
+        ref() {
+          return {
+            refresh: async () => {},
+            current: () => ({ provider: "claude", status: "running", persistence: { sessionId: "sess-ttft" } }),
+            timeline: {
+              subscribe(fn) {
+                subscribeCount += 1;
+                streamHandler = fn;
+                const unsub = () => { releaseCount += 1; streamHandler = null; };
+                unsub.ready = Promise.resolve();
+                unsub.release = async () => { unsub(); };
+                return unsub;
+              },
+            },
+          };
+        },
+      },
+    },
+  };
+  try {
+    // Warm subscription on agent.created (single subscription reused across turns).
+    handlers.get("agent.created")({ agent }, context);
+    assert.equal(subscribeCount, 1);
+
+    // Turn 1: ignore user_message, empty assistant_message, and wrong turnId; lock on first reasoning token.
+    handlers.get("agent.turn_started")({ agent, turnId: "t1" }, context);
+    assert.equal(subscribeCount, 1);
+    time = { wall: 200300, monotonic: 5300 };
+    streamHandler({ agentId: agent.id, event: { type: "timeline", turnId: "t1", item: { type: "user_message", text: "hi" } } });
+    streamHandler({ agentId: agent.id, event: { type: "timeline", turnId: "t1", item: { type: "assistant_message", text: "" } } });
+    streamHandler({ agentId: agent.id, event: { type: "timeline", turnId: "t0", item: { type: "reasoning", text: "stale" } } });
+    assert.equal((await query({ agentId: agent.id }, context)).ttftMs, null);
+
+    // First valid model token arrives at +1250ms while turn is still running.
+    time = { wall: 201250, monotonic: 6250 };
+    streamHandler({ agentId: agent.id, event: { type: "timeline", turnId: "t1", item: { type: "reasoning", text: "Thinking..." } } });
+    let running = await query({ agentId: agent.id }, context);
+    assert.equal(running.status, "running");
+    assert.equal(running.ttftMs, 1250);
+    assert.equal(running.tokensPerSecond, null);
+
+    // Subsequent assistant_message does not overwrite TTFT.
+    time = { wall: 203000, monotonic: 8000 };
+    streamHandler({ agentId: agent.id, event: { type: "timeline", turnId: "t1", item: { type: "assistant_message", text: "Answer" } } });
+    time = { wall: 205000, monotonic: 10000 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t1", outcome: { kind: "completed" } }, context);
+    const done1 = await query({ agentId: agent.id }, context);
+    assert.equal(done1.status, "available");
+    assert.equal(done1.ttftMs, 1250);
+    assert.equal(done1.tokensPerSecond, 40);
+    assert.equal(saved.get(agent.id).ttftMs, 1250);
+
+    // Turn 2: direct tool_call without preamble counts as first token.
+    time = { wall: 210000, monotonic: 15000 };
+    handlers.get("agent.turn_started")({ agent, turnId: "t2" }, context);
+    time = { wall: 210450, monotonic: 15450 };
+    streamHandler({ agentId: agent.id, event: { type: "timeline", item: { type: "tool_call", callId: "c1", name: "shell", detail: { type: "shell", command: "ls" }, status: "running", error: null } } });
+    time = { wall: 212000, monotonic: 17000 };
+    await handlers.get("agent.turn_ended")({ agent, turnId: "t2", outcome: { kind: "completed" } }, context);
+    const done2 = await query({ agentId: agent.id }, context);
+    assert.equal(done2.ttftMs, 450);
+
+    // agent.closed releases the timeline subscription.
+    handlers.get("agent.closed")({ agent });
+    assert.equal(releaseCount, 1);
+  } finally {
+    remove();
+  }
 });
 
 test("matching session and exact turn timestamps count every request once across all supported providers", async () => {
