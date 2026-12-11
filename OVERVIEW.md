@@ -12,7 +12,7 @@ Codex and Grok read the connected host usage API. Devin and Antigravity have no 
 
 The limits pill shows remaining five-hour and weekly allowance, with reset times in HKT (UTC+8). It switches to a STOP state when the five-hour window reaches 90 percent used or the weekly window reaches 95 percent used, and the popover names the triggering window with remaining allowance and reset time. Refresh rechecks the host, and failed refreshes mark retained readings as stale.
 
-The popover includes a copy resume prompt button that copies a pull-based handoff prompt for the current agent. A workspace header button offers the same prompt when starting a new agent, with optional provider and model switching. The new agent reads the previous timeline and verifies file state before continuing.
+The popover includes a copy resume prompt button that copies a pull-based handoff prompt for the current agent. The new agent reads the previous timeline and verifies file state before continuing.
 
 The tokens pill shows average throughput for the last completed turn, measured as reported output tokens divided by full elapsed time including tool runs and waits. The popover shows output count, elapsed seconds, and completion time in HKT (UTC+8). Running, failed, or missing turns keep the previous completed reading.
 

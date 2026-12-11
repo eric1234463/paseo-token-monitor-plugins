@@ -89,7 +89,6 @@ test("compact composer keeps one usage trigger and restores all four on desktop"
     "./shared/usage": { providerId: () => "codex" },
     "./client/cache": { createCacheStore: () => ({ update() {} }) },
     "./client/history": { TokenHistory: component },
-    "./client/resume": { ResumeIcon: component, ResumePopover: component },
   };
   const output = ts.transpileModule(readFileSync(resolve(__dirname, "../index.client.tsx"), "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -111,7 +110,6 @@ test("compact composer keeps one usage trigger and restores all four on desktop"
     },
     paseo: {
       agents: { list: async () => ({ subscription: { subscribe: (callbacks) => { observer = callbacks; }, release } }) },
-      workspaces: { list: async () => ({ entries: [], subscription: { release } }) },
     },
   });
   await Promise.resolve();
@@ -194,7 +192,6 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
   const { PopoverContainer } = loadClientModule("client/popover.tsx");
   const { UsagePopover, CachePopover } = loadClientModule("client/usage.tsx");
   const { ContextPopover } = loadClientModule("client/context.tsx");
-  const { ResumePopover } = loadClientModule("client/resume.tsx");
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   const baseProps = makePopoverProps(false);
 
@@ -202,7 +199,6 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
     { element: UsagePopover({ ...baseProps, section: "limits" }), expectedEmbedded: false },
     { element: CachePopover({ ...baseProps, cacheStore }), expectedEmbedded: false },
     { element: ContextPopover(baseProps), expectedEmbedded: false },
-    { element: ResumePopover({ ...baseProps, context: "workspace" }), expectedEmbedded: undefined },
   ];
   for (const { element, expectedEmbedded } of cases) {
     assert.equal(element.type.name, "PopoverContainer");

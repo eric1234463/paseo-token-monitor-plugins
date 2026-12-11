@@ -53,9 +53,6 @@ a soft stop-line plus a handoff:
   The new agent reads the old agent's timeline with `paseo logs <agent-id>`,
   inspects the repo, worktree, and uncommitted changes itself, then continues
   the unfinished work.
-- **↺ Resume…** button in the workspace header does the same from the other
-  side: type the previous agent's id, confirm, and a new agent starts with the
-  resume prompt. Provider and model follow the previous agent.
 
 ## Token usage sidebar
 

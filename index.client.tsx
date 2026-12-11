@@ -1,12 +1,11 @@
 import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
-import type { PaseoAgent, OwnedSubscription, PaseoAgentListResult, PaseoWorkspaceListResult } from "@getpaseo/client";
+import type { PaseoAgent, OwnedSubscription, PaseoAgentListResult } from "@getpaseo/client";
 import { CacheIcon, CachePopover, UsageIcon, UsagePopover } from "./client/usage";
 import { ContextIcon, ContextPopover } from "./client/context";
 import { providerId } from "./shared/usage";
 import { createCacheStore } from "./client/cache";
 import type { CacheStore } from "./client/cache";
 import { TokenHistory } from "./client/history";
-import { ResumeIcon, ResumePopover } from "./client/resume";
 import { MobileUsagePopover } from "./client/mobile-usage";
 
 export default function contribute(client: PluginClientContext) {
@@ -15,20 +14,6 @@ export default function contribute(client: PluginClientContext) {
   const pills = new Map<string, { workspaceId: string; provider: string; cacheStore: CacheStore; registrations: PluginButtonRegistration[] }>();
   const lifetime = new AbortController();
   let subscription: OwnedSubscription<PaseoAgentListResult> | undefined;
-  let workspaceSubscription: OwnedSubscription<PaseoWorkspaceListResult> | undefined;
-  const resumeButtons = new Set<PluginButtonRegistration>();
-  // Workspace-scoped so the control also exists on the new-agent composer, where
-  // no agentId exists yet and composer pills therefore cannot render.
-  const registerResumeButton = (workspaceId: string) => {
-    if (lifetime.signal.aborted) return;
-    resumeButtons.add(client.addHeaderButton({
-      id: "resume-previous-agent", workspaceId,
-      button: {
-        title: "Resume a previous agent", label: "Resume…", icon: ResumeIcon,
-        behavior: { kind: "popover", Content: ResumePopover },
-      },
-    }));
-  };
   const remove = (id: string) => {
     for (const registration of pills.get(id)?.registrations ?? []) registration.remove();
     pills.delete(id);
@@ -89,19 +74,9 @@ export default function contribute(client: PluginClientContext) {
   }).catch(() => {
     if (!lifetime.signal.aborted) console.error("Token monitor could not observe the agent directory.");
   });
-  void client.paseo.workspaces.list({ subscribe: {} }).then((directory) => {
-    if (lifetime.signal.aborted) return directory.subscription.release();
-    workspaceSubscription = directory.subscription;
-    for (const workspace of directory.entries) registerResumeButton(workspace.id);
-  }).catch(() => {
-    if (!lifetime.signal.aborted) console.error("Token monitor could not observe the workspace directory.");
-  });
   return async () => {
     lifetime.abort();
     for (const id of pills.keys()) remove(id);
-    for (const registration of resumeButtons) registration.remove();
-    resumeButtons.clear();
     await subscription?.release();
-    await workspaceSubscription?.release();
   };
 }
