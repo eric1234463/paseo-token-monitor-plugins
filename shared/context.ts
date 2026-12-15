@@ -203,22 +203,97 @@ export function aggregateContext(items: Iterable<ContextItem>): { parts: Context
   return { parts, estimatedTokens, itemCount, topTools };
 }
 
-export interface ContextSkillTotal {
-  name: string;
-  tokens: number;
-  /** True when the skill was invoked in the scanned timeline (tool call or /mention). */
-  used: boolean;
+export interface ContextSkillSignals {
+  read: boolean;
+  toolCall: boolean;
+  slashMention: boolean;
 }
 
-/** Max skill rows returned; bounds the RPC payload. */
+export interface ContextSkillTotal {
+  name: string;
+  /** True when the skill was used in the scanned timeline (SKILL.md read, tool call, or /mention). */
+  used: boolean;
+  /** Number of successful canonical read/read_file calls for .../<skill>/SKILL.md in the scanned timeline. */
+  reads: number;
+  /** Completed reads whose timeline item did not include returned content. */
+  unmeasuredReads: number;
+  /** Estimated tokens of actual returned SKILL.md content, or null when reads exist without returned text. */
+  contentTokens: number | null;
+  /** Estimated tokens of loaded skill metadata (name, description, argumentHint) from commands(), or null if unavailable. */
+  metadataTokens: number | null;
+  /** Distinct invocation signals observed for this skill. */
+  signals: ContextSkillSignals;
+}
+
+export interface SkillReadObservation {
+  skillName: string;
+  /** Observed returned content, or null when the timeline entry omitted returned text. */
+  content: string | null;
+}
+
+export interface AggregateSkillsOptions {
+  toolNames?: Iterable<string>;
+  userTexts?: Iterable<string>;
+  skillReads?: Iterable<SkillReadObservation>;
+  metadataAvailable?: boolean;
+}
+
+export interface SkillSummaryTotals {
+  /** Bounded list of skill rows (used skills prioritized first, up to MAX_SKILLS). */
+  skills: ContextSkillTotal[];
+  /** Distinct count of used skills across all observed skills (before row bounding). */
+  usedSkillsCount: number;
+  /** Distinct count of loaded skills from commands(), or null when commands() is unavailable. */
+  loadedSkillsCount: number | null;
+  /** Total successful SKILL.md reads across all observed skills (before row bounding). */
+  skillReads: number;
+  /** Completed SKILL.md reads that carried no returned content (before row bounding). */
+  unmeasuredSkillReads: number;
+  /** Total estimated tokens of returned SKILL.md content, or null when reads exist without returned text. */
+  skillContentTokens: number | null;
+  /** Total metadata tokens across all loaded skills from commands(), or null when commands() is unavailable (before row bounding). */
+  skillMetadataTokens: number | null;
+  /** Metadata tokens across used skills present in commands(), or null when commands() is unavailable (before row bounding). */
+  usedSkillMetadataTokens: number | null;
+  /** True when commands() succeeded and supplied loaded skill metadata. */
+  skillsAvailable: boolean;
+}
+
+/** Max skill rows returned; bounds the RPC payload without losing totals. */
 export const MAX_SKILLS = 30;
 
-/**
- * Estimate loaded skills' definition-list cost from name, description and
- * argument hint. Full SKILL.md bodies live provider-side and are NOT included;
- * they sit inside the hidden overhead residual.
- */
 const normalizeSkillName = (value: string): string => value.trim().toLowerCase();
+const relaxSkillName = (value: string): string => normalizeSkillName(value).replace(/_/g, "-");
+const SKILL_PATH_RE = /(?:^|[\\/])([^\\/]+)[\\/]SKILL\.md$/i;
+const PATH_INPUT_KEYS = ["filePath", "file_path", "path", "Path", "targetFile", "target_file"] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasToolInvocation(skillName: string, toolNames: Iterable<string>): boolean {
+  const want = normalizeSkillName(skillName);
+  if (!want) return false;
+  for (const raw of toolNames) {
+    const name = normalizeSkillName(raw);
+    if (name === want || name.split(/__+/).includes(want)) return true;
+  }
+  return false;
+}
+
+function hasSlashMention(skillName: string, userTexts: Iterable<string>): boolean {
+  const want = normalizeSkillName(skillName);
+  if (!want) return false;
+  const pattern = new RegExp(`(?:^|[^a-z0-9_./-])/${escapeRegExp(want)}(?=$|[^a-z0-9_-])`, "i");
+  for (const raw of userTexts) {
+    if (pattern.test(raw)) return true;
+  }
+  return false;
+}
 
 /**
  * True when a loaded skill was invoked in this chat: a tool call whose name
@@ -226,39 +301,240 @@ const normalizeSkillName = (value: string): string => value.trim().toLowerCase()
  * user message.
  */
 export function isSkillUsed(skillName: string, toolNames: Iterable<string>, userTexts: Iterable<string>): boolean {
-  const want = normalizeSkillName(skillName);
-  if (!want) return false;
-  for (const raw of toolNames) {
-    const name = normalizeSkillName(raw);
-    if (name === want || name.split(/__+/).includes(want)) return true;
+  return hasToolInvocation(skillName, toolNames) || hasSlashMention(skillName, userTexts);
+}
+
+/** Matches canonical `read` / `read_file` tool names (exact or after a namespace separator). */
+export function isReadToolName(name: unknown): boolean {
+  if (typeof name !== "string") return false;
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized === "read" || normalized === "read_file") return true;
+  const leaf = normalized.split(/[:./]|__+/).filter(Boolean).at(-1);
+  return leaf === "read" || leaf === "read_file";
+}
+
+/** Extracts `<skill>` from `.../<skill>/SKILL.md` (POSIX or Windows separators). */
+export function extractSkillNameFromPath(filePath: unknown): string | null {
+  if (typeof filePath !== "string") return null;
+  const trimmed = filePath.trim();
+  if (!trimmed) return null;
+  const match = SKILL_PATH_RE.exec(trimmed);
+  if (!match) return null;
+  const segment = match[1].trim();
+  if (!segment || segment === "." || segment === "..") return null;
+  return segment.slice(0, 200);
+}
+
+function readPathFromRecord(record: Record<string, unknown>): string | null {
+  for (const key of PATH_INPUT_KEYS) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim().length > 0) return value;
   }
-  for (const raw of userTexts) {
-    if (raw.toLowerCase().includes(`/${want}`)) return true;
+  return null;
+}
+
+function extractInputFilePath(input: unknown): string | null {
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (isRecord(parsed)) {
+          return readPathFromRecord(parsed) ?? (isRecord(parsed.arguments) ? readPathFromRecord(parsed.arguments) : null);
+        }
+      } catch {
+        return null;
+      }
+    }
+    return /[\r\n]/.test(trimmed) ? null : trimmed;
   }
-  return false;
+  if (isRecord(input)) {
+    return readPathFromRecord(input) ?? (isRecord(input.arguments) ? readPathFromRecord(input.arguments) : null);
+  }
+  return null;
+}
+
+function extractUnknownOutputText(output: unknown): { kind: "content"; text: string | null } | { kind: "error" } {
+  if (output === undefined || output === null) return { kind: "content", text: null };
+  if (typeof output === "string") return { kind: "content", text: output };
+  if (Array.isArray(output)) {
+    if (output.length === 0) return { kind: "content", text: "" };
+    const parts: string[] = [];
+    for (const item of output) {
+      if (typeof item === "string") {
+        parts.push(item);
+      } else if (isRecord(item)) {
+        if (typeof item.text === "string") parts.push(item.text);
+        else if (typeof item.content === "string") parts.push(item.content);
+      }
+    }
+    return { kind: "content", text: parts.length > 0 ? parts.join("\n") : null };
+  }
+  if (isRecord(output)) {
+    for (const key of ["output", "content", "text"] as const) {
+      const value = output[key];
+      if (typeof value === "string") return { kind: "content", text: value };
+      if (Array.isArray(value)) {
+        const nested = extractUnknownOutputText(value);
+        if (nested.kind === "content" && nested.text !== null) return nested;
+      }
+    }
+    if (output.error !== undefined && output.error !== null) return { kind: "error" };
+    return { kind: "content", text: null };
+  }
+  return { kind: "content", text: null };
+}
+
+/**
+ * Extract a successful canonical `read` or `read_file` tool call targeting
+ * `.../<skill>/SKILL.md`, returning its observed content (or null when content
+ * is omitted from the timeline) without touching disk.
+ * Running, failed, canceled, or error-bearing calls are ignored.
+ */
+export function extractSkillRead(row: Record<string, unknown>): SkillReadObservation | null {
+  if (row.type !== "tool_call") return null;
+  if (row.status !== undefined && row.status !== "completed") return null;
+  if (row.error !== undefined && row.error !== null) return null;
+  if (!isRecord(row.detail)) return null;
+
+  if (row.detail.type === "read") {
+    const skillName = extractSkillNameFromPath(row.detail.filePath);
+    if (!skillName) return null;
+    const content = typeof row.detail.content === "string" ? row.detail.content : null;
+    return { skillName, content };
+  }
+
+  if (row.detail.type === "unknown" && isReadToolName(row.name)) {
+    const filePath = extractInputFilePath(row.detail.input);
+    const skillName = extractSkillNameFromPath(filePath);
+    if (!skillName) return null;
+    const extracted = extractUnknownOutputText(row.detail.output);
+    if (extracted.kind === "error") return null;
+    return { skillName, content: extracted.text };
+  }
+
+  return null;
+}
+
+/** Estimate skill SKILL.md content from full observed returned text (~4 chars/token, 0 when empty, uncapped). */
+export function estimateSkillContentTokens(content: string): number {
+  return content.length > 0 ? Math.ceil(content.length / CHARS_PER_TOKEN) : 0;
 }
 
 export function aggregateSkills(
   entries: Array<{ name?: unknown; description?: unknown; argumentHint?: unknown }>,
-  usage?: { toolNames?: Iterable<string>; userTexts?: Iterable<string> },
-): { skills: ContextSkillTotal[]; skillTokens: number } {
-  const tools = usage?.toolNames !== undefined ? [...usage.toolNames] : null;
-  const texts = usage?.userTexts !== undefined ? [...usage.userTexts] : null;
-  const skills = entries
-    .filter((entry) => typeof entry.name === "string" && entry.name.trim().length > 0)
-    .map((entry) => {
-      const name = (entry.name as string).trim().slice(0, 200);
-      const text = [name,
-        typeof entry.description === "string" ? entry.description : "",
-        typeof entry.argumentHint === "string" ? entry.argumentHint : "",
-      ].filter(Boolean).join("\n");
-      const used = tools !== null && texts !== null ? isSkillUsed(name, tools, texts) : true;
-      return { name, tokens: estimateTokens(text), used };
-    })
-    .sort((a, b) => b.tokens - a.tokens)
+  options?: AggregateSkillsOptions,
+): SkillSummaryTotals {
+  const metadataAvailable = options?.metadataAvailable ?? true;
+  const toolNames = options?.toolNames !== undefined ? [...options.toolNames] : [];
+  const userTexts = options?.userTexts !== undefined ? [...options.userTexts] : [];
+
+  const byKey = new Map<string, ContextSkillTotal>();
+  const relaxedMatches = new Map<string, string | null>();
+
+  for (const entry of entries) {
+    if (typeof entry.name !== "string" || entry.name.trim().length === 0) continue;
+    const name = entry.name.trim().slice(0, 200);
+    const key = normalizeSkillName(name);
+    if (byKey.has(key)) continue;
+    const text = [
+      name,
+      typeof entry.description === "string" ? entry.description : "",
+      typeof entry.argumentHint === "string" ? entry.argumentHint : "",
+    ].filter(Boolean).join("\n");
+    const toolCall = hasToolInvocation(name, toolNames);
+    const slashMention = hasSlashMention(name, userTexts);
+    byKey.set(key, {
+      name,
+      used: toolCall || slashMention,
+      reads: 0,
+      unmeasuredReads: 0,
+      contentTokens: 0,
+      metadataTokens: estimateTokens(text),
+      signals: { read: false, toolCall, slashMention },
+    });
+    const relaxed = relaxSkillName(name);
+    relaxedMatches.set(relaxed, relaxedMatches.has(relaxed) ? null : key);
+  }
+
+  for (const read of options?.skillReads ?? []) {
+    const rawName = read.skillName.trim().slice(0, 200);
+    const key = normalizeSkillName(rawName);
+    if (!key) continue;
+    let skill = byKey.get(key);
+    if (!skill) {
+      const relaxedKey = relaxedMatches.get(relaxSkillName(rawName));
+      if (relaxedKey) skill = byKey.get(relaxedKey);
+    }
+    if (!skill) {
+      const toolCall = hasToolInvocation(rawName, toolNames);
+      const slashMention = hasSlashMention(rawName, userTexts);
+      skill = {
+        name: rawName,
+        used: true,
+        reads: 0,
+        unmeasuredReads: 0,
+        contentTokens: null,
+        metadataTokens: null,
+        signals: { read: true, toolCall, slashMention },
+      };
+      byKey.set(key, skill);
+    }
+    const priorMeasured = skill.reads - skill.unmeasuredReads;
+    skill.reads += 1;
+    if (read.content === null) {
+      skill.unmeasuredReads += 1;
+      if (priorMeasured === 0) skill.contentTokens = null;
+    } else {
+      skill.contentTokens = (priorMeasured > 0 && skill.contentTokens !== null ? skill.contentTokens : 0)
+        + estimateSkillContentTokens(read.content);
+    }
+    skill.signals.read = true;
+    skill.used = true;
+  }
+
+  const all = [...byKey.values()];
+  const usedSkillsCount = all.reduce((sum, row) => sum + (row.used ? 1 : 0), 0);
+  const loadedSkillsCount = metadataAvailable
+    ? all.reduce((sum, row) => sum + (row.metadataTokens !== null ? 1 : 0), 0)
+    : null;
+  const skillReads = all.reduce((sum, row) => sum + row.reads, 0);
+  const unmeasuredSkillReads = all.reduce((sum, row) => sum + row.unmeasuredReads, 0);
+  const skillContentTokens = skillReads === 0
+    ? 0
+    : unmeasuredSkillReads === skillReads
+      ? null
+      : all.reduce((sum, row) => sum + (row.contentTokens ?? 0), 0);
+  const skillMetadataTokens = metadataAvailable
+    ? all.reduce((sum, row) => sum + (row.metadataTokens ?? 0), 0)
+    : null;
+  const usedSkillMetadataTokens = metadataAvailable
+    ? all.reduce((sum, row) => sum + (row.used && row.metadataTokens !== null ? row.metadataTokens : 0), 0)
+    : null;
+
+  const skills = all
+    .sort((a, b) =>
+      Number(b.used) - Number(a.used)
+      || (b.contentTokens ?? 0) - (a.contentTokens ?? 0)
+      || b.reads - a.reads
+      || (b.metadataTokens ?? -1) - (a.metadataTokens ?? -1)
+      || a.name.localeCompare(b.name),
+    )
     .slice(0, MAX_SKILLS);
-  // skillTokens covers used skills only, matching the rows the UI shows.
-  return { skills, skillTokens: skills.reduce((sum, row) => sum + (row.used ? row.tokens : 0), 0) };
+
+  return {
+    skills,
+    usedSkillsCount,
+    loadedSkillsCount,
+    skillReads,
+    unmeasuredSkillReads,
+    skillContentTokens,
+    skillMetadataTokens,
+    usedSkillMetadataTokens,
+    skillsAvailable: metadataAvailable,
+  };
 }
 
 /**
@@ -309,10 +585,24 @@ export const contextBreakdownRpc = defineRpc({
     overheadTokens: z.number().int().nonnegative().safe().nullable(),
     skills: z.array(z.object({
       name: z.string().min(1).max(200),
-      tokens: z.number().int().nonnegative().safe(),
       used: z.boolean(),
+      reads: z.number().int().nonnegative().safe(),
+      unmeasuredReads: z.number().int().nonnegative().safe(),
+      contentTokens: z.number().int().nonnegative().safe().nullable(),
+      metadataTokens: z.number().int().nonnegative().safe().nullable(),
+      signals: z.object({
+        read: z.boolean(),
+        toolCall: z.boolean(),
+        slashMention: z.boolean(),
+      }),
     })),
-    skillTokens: z.number().int().nonnegative().safe(),
+    usedSkillsCount: z.number().int().nonnegative().safe(),
+    loadedSkillsCount: z.number().int().nonnegative().safe().nullable(),
+    skillReads: z.number().int().nonnegative().safe(),
+    unmeasuredSkillReads: z.number().int().nonnegative().safe(),
+    skillContentTokens: z.number().int().nonnegative().safe().nullable(),
+    skillMetadataTokens: z.number().int().nonnegative().safe().nullable(),
+    usedSkillMetadataTokens: z.number().int().nonnegative().safe().nullable(),
     skillsAvailable: z.boolean(),
     fetchedAt: z.string(),
   }),

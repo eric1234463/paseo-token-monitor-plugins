@@ -247,3 +247,146 @@ test("MobileUsagePopover pins tab header and embeds section popovers without dou
     assert.deepEqual(plain(innerView.props.style), { width: "100%", gap: 12 });
   }
 });
+
+function collectText(node, out = []) {
+  if (node === null || node === undefined || typeof node === "boolean") return out;
+  if (typeof node === "string" || typeof node === "number") {
+    out.push(String(node));
+    return out;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) collectText(child, out);
+    return out;
+  }
+  if (typeof node === "object") {
+    if (typeof node.type === "function") {
+      return collectText(node.type(node.props), out);
+    }
+    if (node.type === "Text") {
+      out.push(collectText(node.props?.children, []).join(""));
+      return out;
+    }
+    collectText(node.props?.children, out);
+  }
+  return out;
+}
+
+test("ContextPopover separates metadata from content, works without commands(), and bounds visible rows", () => {
+  const skillRows = Array.from({ length: 10 }, (_, idx) => ({
+    name: `skill-${idx + 1}`,
+    used: true,
+    reads: idx === 0 ? 2 : 1,
+    unmeasuredReads: 0,
+    contentTokens: 500 - idx * 20,
+    metadataTokens: null,
+    signals: { read: true, toolCall: false, slashMention: false },
+  }));
+  const breakdown = {
+    usedTokens: 12000,
+    maxTokens: 100000,
+    estimatedTokens: 6000,
+    itemCount: 1000,
+    truncated: true,
+    parts: [
+      { part: "tools", tokens: 6000, items: 11, sharePct: 100, inputTokens: 200, outputTokens: 5800 },
+    ],
+    topTools: [],
+    overheadTokens: 6000,
+    skills: skillRows,
+    usedSkillsCount: 14,
+    loadedSkillsCount: null,
+    skillReads: 16,
+    unmeasuredSkillReads: 0,
+    skillContentTokens: 5200,
+    skillMetadataTokens: null,
+    usedSkillMetadataTokens: null,
+    skillsAvailable: false,
+    fetchedAt: "2026-12-15T16:00:00.000Z",
+  };
+  const { ContextPopover } = loadClientModule("client/context.tsx", {
+    "@tanstack/react-query": {
+      useQuery: () => ({ isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: breakdown }),
+    },
+  });
+  const tree = ContextPopover(makePopoverProps(false));
+  const text = collectText(tree).join("\n");
+  assert.match(text, /14 used · 16 reads/);
+  assert.match(text, /~5,200 tokens · 16 reads/);
+  assert.match(text, /Unavailable/);
+  assert.match(text, /skill-1/);
+  assert.match(text, /skill-8/);
+  assert.doesNotMatch(text, /\bskill-9\b/);
+  assert.match(text, /Show all 10 listed skills/);
+  assert.match(text, /Showing 8 of 14 used skills \(10 listed; totals include all 14\)/);
+  assert.match(text, /latest 1000 items were scanned/);
+  assert.match(text, /Tool calls or MCP tools/);
+  assert.match(text, /exceed capped part rows/);
+  assert.match(text, /not guaranteed still resident after compaction/);
+
+  // Expanded state + available metadata shows both content and metadata totals separately.
+  const { ContextPopover: ExpandedPopover } = loadClientModule("client/context.tsx", {
+    react: {
+      useEffect: (effect) => effect(),
+      useState: () => [true, () => {}],
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    },
+    "@tanstack/react-query": {
+      useQuery: () => ({
+        isPending: false, isFetching: false, isError: false, refetch: async () => {},
+        data: {
+          ...breakdown,
+          truncated: false,
+          usedSkillsCount: 10,
+          loadedSkillsCount: 25,
+          skillMetadataTokens: 1200,
+          usedSkillMetadataTokens: 480,
+          skillsAvailable: true,
+          skills: skillRows.map((row, idx) => ({
+            ...row,
+            metadataTokens: 48,
+            signals: idx === 9 ? { read: false, toolCall: false, slashMention: true } : row.signals,
+            reads: idx === 9 ? 0 : row.reads,
+            contentTokens: idx === 9 ? 0 : row.contentTokens,
+          })),
+        },
+      }),
+    },
+  });
+  const expandedText = collectText(ExpandedPopover(makePopoverProps(false))).join("\n");
+  assert.match(expandedText, /10 of 25 used · 16 reads/);
+  assert.match(expandedText, /~1,200 tokens \(25 loaded, ~480 used\)/);
+  assert.match(expandedText, /\bskill-10\b/);
+  assert.match(expandedText, /0 reads · \/mention/);
+  assert.match(expandedText, /meta ~48/);
+  assert.match(expandedText, /Show fewer skills/);
+
+  // Completed reads without returned text (e.g. Antigravity read_file) show unavailable content rather than 0.
+  const { ContextPopover: UnmeasuredPopover } = loadClientModule("client/context.tsx", {
+    "@tanstack/react-query": {
+      useQuery: () => ({
+        isPending: false, isFetching: false, isError: false, refetch: async () => {},
+        data: {
+          ...breakdown,
+          truncated: false,
+          usedSkillsCount: 1,
+          skillReads: 2,
+          unmeasuredSkillReads: 2,
+          skillContentTokens: null,
+          skills: [{
+            name: "paseo-plugin",
+            used: true,
+            reads: 2,
+            unmeasuredReads: 2,
+            contentTokens: null,
+            metadataTokens: null,
+            signals: { read: true, toolCall: false, slashMention: false },
+          }],
+        },
+      }),
+    },
+  });
+  const unmeasuredText = collectText(UnmeasuredPopover(makePopoverProps(false))).join("\n");
+  assert.match(unmeasuredText, /Unavailable · 2 reads \(no returned text\)/);
+  assert.match(unmeasuredText, /Content unavailable/);
+  assert.doesNotMatch(unmeasuredText, /~0/);
+});

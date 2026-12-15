@@ -1,7 +1,7 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginButtonContentProps, PluginButtonIconProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { contextBreakdownRpc, contextPartLabels, contextPillLabel } from "../shared/context";
 import type { ContextBreakdown } from "../shared/context";
@@ -49,25 +49,91 @@ function PartRow({ part, theme }: { part: ContextBreakdown["parts"][number]; the
   );
 }
 
+const MAX_VISIBLE_SKILLS = 8;
+
+function skillRowSubtitle(skill: ContextBreakdown["skills"][number]): string {
+  const parts = [`${skill.reads} read${skill.reads === 1 ? "" : "s"}`];
+  if (skill.unmeasuredReads > 0 && skill.unmeasuredReads < skill.reads) {
+    parts.push(`${skill.unmeasuredReads} without text`);
+  }
+  if (skill.signals.toolCall) parts.push("tool call");
+  if (skill.signals.slashMention) parts.push("/mention");
+  return parts.join(" · ");
+}
+
+function skillContentSummary(data: ContextBreakdown): string {
+  const readsLabel = `${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`;
+  if (data.skillContentTokens === null) {
+    return `Unavailable · ${readsLabel} (no returned text)`;
+  }
+  const suffix = data.unmeasuredSkillReads > 0 ? ` (${data.unmeasuredSkillReads} without text)` : "";
+  return `~${data.skillContentTokens.toLocaleString("en-US")} tokens · ${readsLabel}${suffix}`;
+}
+
 function SkillsSection({ data, theme }: { data: ContextBreakdown; theme: PluginButtonContentProps["theme"] }) {
+  const [expanded, setExpanded] = useState(false);
   const used = data.skills.filter((skill) => skill.used);
-  // Used skills only: hide the whole section when none were used.
-  if (used.length === 0) return null;
+  const loadedCount = data.loadedSkillsCount;
+  const hasMetadata = data.skillsAvailable && data.skillMetadataTokens !== null;
+  if (data.usedSkillsCount === 0 && (!hasMetadata || (loadedCount ?? 0) === 0)) return null;
+  const canToggle = used.length > MAX_VISIBLE_SKILLS;
+  const visible = expanded || !canToggle ? used : used.slice(0, MAX_VISIBLE_SKILLS);
+  const hiddenByCap = Math.max(0, data.usedSkillsCount - used.length);
   return (
     <View style={{ gap: 6 }}>
-      <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>
-        Skills ({used.length} of {data.skills.length} used)
-      </Text>
-      {used.map((skill) => <View key={skill.name}
-        style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-        <Text style={{ color: theme.colors.foreground, flex: 1 }} numberOfLines={1}>{skill.name}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-          ~{skill.tokens.toLocaleString("en-US")}
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Skills</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          {hasMetadata && loadedCount !== null
+            ? `${data.usedSkillsCount} of ${loadedCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`
+            : `${data.usedSkillsCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`}
         </Text>
+      </View>
+      <View style={{ padding: 10, borderRadius: 8, backgroundColor: theme.colors.surface1, gap: 4 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>SKILL.md content</Text>
+          <Text style={{ color: data.skillContentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
+            {skillContentSummary(data)}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Loaded metadata</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
+            {hasMetadata && data.skillMetadataTokens !== null
+              ? `~${data.skillMetadataTokens.toLocaleString("en-US")} tokens (${loadedCount ?? 0} loaded${data.usedSkillsCount > 0 && data.usedSkillMetadataTokens !== null ? `, ~${data.usedSkillMetadataTokens.toLocaleString("en-US")} used` : ""})`
+              : "Unavailable"}
+          </Text>
+        </View>
+      </View>
+      {visible.map((skill) => <View key={skill.name} style={{ gap: 2 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+          <Text style={{ color: theme.colors.foreground, flex: 1 }} numberOfLines={1}>{skill.name}</Text>
+          <Text style={{ color: skill.contentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+            {skill.contentTokens === null
+              ? "Content unavailable"
+              : `~${skill.contentTokens.toLocaleString("en-US")}${skill.unmeasuredReads > 0 ? "+" : ""}`}
+          </Text>
+        </View>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }} numberOfLines={1}>
+            {skillRowSubtitle(skill)}
+          </Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+            {skill.metadataTokens !== null ? `meta ~${skill.metadataTokens.toLocaleString("en-US")}` : "meta unavailable"}
+          </Text>
+        </View>
       </View>)}
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        ~{data.skillTokens.toLocaleString("en-US")} tokens · names and descriptions only
-      </Text>
+      {canToggle ? <Pressable accessibilityRole="button"
+        accessibilityLabel={expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
+        onPress={() => setExpanded((prev) => !prev)}
+        style={{ minHeight: 44, paddingHorizontal: 10, justifyContent: "center", alignItems: "center", borderRadius: 6, backgroundColor: theme.colors.surface2 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+          {expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
+        </Text>
+      </Pressable> : null}
+      {hiddenByCap > 0 ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        Showing {visible.length} of {data.usedSkillsCount} used skills ({used.length} listed; totals include all {data.usedSkillsCount}).
+      </Text> : null}
     </View>
   );
 }
@@ -129,11 +195,11 @@ export function ContextPopover({ theme, layout, host, embedded = false, ...conte
           </Text>
         </View> : null}
         {data.truncated ? <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-          Long chat: only the latest {data.itemCount} items were scanned, so shares skew toward recent content.
+          Long chat: only the latest {data.itemCount} items were scanned, so part shares and earlier skill reads or invocations outside this window are omitted.
         </Text> : null}
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Estimates from visible chat text (~4 chars/token). MCP calls are split out by the mcp__ tool-name prefix.
-          Skill tokens cover names and descriptions only; full skill bodies live provider-side.
+          Estimates from visible chat text (~4 chars/token; part rows cap each item at 20,000 chars). MCP calls are split out by the mcp__ tool-name prefix.
+          Skill content reflects SKILL.md read outputs observed in scanned history (not guaranteed still resident after compaction; marks content unavailable when omitted) and belongs to Tool calls or MCP tools without adding to totals—because skill reads use full observed output length, they can exceed capped part rows. Loaded skill metadata from commands() sits in System prompt & definitions (neither is double-counted).
           System prompt & definitions is reported window use minus the visible estimate, so visible parts plus this row equal the reported total.
         </Text>
       </> : null}

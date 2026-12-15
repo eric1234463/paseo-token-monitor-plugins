@@ -1,6 +1,6 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { aggregateContext, aggregateSkills, contextTextOf, contextToolSplit, hiddenOverheadTokens } from "../shared/context";
-import type { ContextBreakdown, ContextItem, ContextSkillTotal } from "../shared/context";
+import { aggregateContext, aggregateSkills, contextTextOf, contextToolSplit, extractSkillRead, hiddenOverheadTokens } from "../shared/context";
+import type { ContextBreakdown, ContextItem, SkillReadObservation } from "../shared/context";
 
 const PAGE_LIMIT = 200;
 // SHORTCUT: cap full-history scan at 5 pages (1000 items); raise or cursor-cache if long chats truncate often.
@@ -20,6 +20,7 @@ export function createContextReader(signal: AbortSignal) {
     const maxTokens = maxRaw !== null && maxRaw > 0 ? maxRaw : null;
 
     const items: ContextItem[] = [];
+    const skillReads: SkillReadObservation[] = [];
     let truncated = false;
     // First page reads the tail; older pages walk back through the start cursor.
     let page = await ref.timeline.refetch({ direction: "tail", limit: PAGE_LIMIT, projection: "canonical" });
@@ -33,6 +34,8 @@ export function createContextReader(signal: AbortSignal) {
         if (type === "tool_call") {
           const split = contextToolSplit(row);
           items.push({ type, text: contextTextOf(row), name, input: split.input, output: split.output });
+          const skillRead = extractSkillRead(row);
+          if (skillRead) skillReads.push(skillRead);
         } else {
           items.push({ type, text: contextTextOf(row) });
         }
@@ -47,25 +50,40 @@ export function createContextReader(signal: AbortSignal) {
       ? hiddenOverheadTokens(usedTokens, estimatedTokens)
       : null;
 
-    // Skills actually loaded in the live session (names + descriptions only).
-    // Providers that cannot answer report it in `error` rather than rejecting.
-    let skills: ContextSkillTotal[] = [];
-    let skillTokens = 0;
+    // Optional live metadata from commands(); SKILL.md reads still surface even when commands() fails.
+    let skillEntries: Array<{ name?: unknown; description?: unknown; argumentHint?: unknown }> = [];
     let skillsAvailable = false;
     try {
       const listed = await ref.commands();
       if (signal.aborted) throw new Error("Context breakdown cancelled.");
       if (!listed?.error && Array.isArray(listed?.commands)) {
-        const entries = listed.commands.filter((entry) => entry?.kind === "skill");
-        const toolNames = items.filter((item) => item.type === "tool_call" && item.name).map((item) => item.name as string);
-        const userTexts = items.filter((item) => item.type === "user_message").map((item) => item.text);
-        ({ skills, skillTokens } = aggregateSkills(entries, { toolNames, userTexts }));
+        skillEntries = listed.commands.filter((entry) => entry?.kind === "skill");
         skillsAvailable = true;
       }
-    } catch {
+    } catch (error) {
+      if (signal.aborted) throw error;
       skillsAvailable = false;
     }
-    return { usedTokens, maxTokens, estimatedTokens, itemCount, truncated, parts, topTools, overheadTokens, skills, skillTokens, skillsAvailable, fetchedAt: new Date().toISOString() };
+    const toolNames = items.filter((item) => item.type === "tool_call" && item.name).map((item) => item.name as string);
+    const userTexts = items.filter((item) => item.type === "user_message").map((item) => item.text);
+    const skillSummary = aggregateSkills(skillEntries, {
+      toolNames,
+      userTexts,
+      skillReads,
+      metadataAvailable: skillsAvailable,
+    });
+    return {
+      usedTokens,
+      maxTokens,
+      estimatedTokens,
+      itemCount,
+      truncated,
+      parts,
+      topTools,
+      overheadTokens,
+      ...skillSummary,
+      fetchedAt: new Date().toISOString(),
+    };
   };
 }
 

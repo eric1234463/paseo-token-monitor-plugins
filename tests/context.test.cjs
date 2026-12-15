@@ -1,6 +1,23 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { estimateTokens, contextPartOf, contextTextOf, contextToolSplit, aggregateContext, aggregateSkills, contextPillLabel, hiddenOverheadTokens, isMcpToolCall, isSkillUsed } = require("../.test-build/shared/context.js");
+const {
+  estimateTokens,
+  estimateSkillContentTokens,
+  contextPartOf,
+  contextTextOf,
+  contextToolSplit,
+  aggregateContext,
+  aggregateSkills,
+  contextPillLabel,
+  hiddenOverheadTokens,
+  isMcpToolCall,
+  isReadToolName,
+  isSkillUsed,
+  extractSkillNameFromPath,
+  extractSkillRead,
+  MAX_SKILLS,
+} = require("../.test-build/shared/context.js");
+const { createContextReader } = require("../.test-build/server/context.js");
 
 test("estimateTokens uses ~4 chars per token with a minimum of one", () => {
   assert.equal(estimateTokens(""), 1);
@@ -104,42 +121,398 @@ test("tool parts and top tools carry input/output shares", () => {
   assert.equal(topTools[0].outputTokens, 200);
 });
 
-test("aggregateSkills estimates loaded skills and skips unnamed entries", () => {
-  const { skills, skillTokens } = aggregateSkills([
+test("aggregateSkills estimates loaded metadata and skips unnamed or duplicate entries", () => {
+  const {
+    skills,
+    usedSkillsCount,
+    loadedSkillsCount,
+    skillReads,
+    skillContentTokens,
+    skillMetadataTokens,
+    usedSkillMetadataTokens,
+    skillsAvailable,
+  } = aggregateSkills([
     { name: "commit", description: "Create commits", argumentHint: "" },
+    { name: "Commit", description: "Duplicate casing should not double count" },
     { name: "", description: "no name" },
     { description: "missing name" },
   ]);
+  assert.equal(skillsAvailable, true);
   assert.equal(skills.length, 1);
   assert.equal(skills[0].name, "commit");
-  assert.ok(skills[0].tokens >= 1);
-  assert.equal(skillTokens, skills[0].tokens);
+  assert.equal(skills[0].used, false);
+  assert.equal(skills[0].reads, 0);
+  assert.equal(skills[0].contentTokens, 0);
+  assert.ok(skills[0].metadataTokens >= 1);
+  assert.equal(loadedSkillsCount, 1);
+  assert.equal(usedSkillsCount, 0);
+  assert.equal(skillReads, 0);
+  assert.equal(skillContentTokens, 0);
+  assert.equal(skillMetadataTokens, skills[0].metadataTokens);
+  assert.equal(usedSkillMetadataTokens, 0);
+
   const empty = aggregateSkills([]);
   assert.equal(empty.skills.length, 0);
-  assert.equal(empty.skillTokens, 0);
+  assert.equal(empty.loadedSkillsCount, 0);
+  assert.equal(empty.skillMetadataTokens, 0);
+  assert.equal(empty.skillContentTokens, 0);
 });
 
-test("isSkillUsed matches tool calls and /mentions", () => {
+test("isSkillUsed preserves tool call and /mention invocation signals without path false positives", () => {
   assert.equal(isSkillUsed("commit", ["commit"], []), true);
   assert.equal(isSkillUsed("Commit", ["COMMIT"], []), true);
+  assert.equal(isSkillUsed("commit", ["skill__commit"], []), true);
   assert.equal(isSkillUsed("commit", ["other"], ["please run /commit now"]), true);
+  assert.equal(isSkillUsed("commit", ["other"], ["/commit: fix"]), true);
+  assert.equal(isSkillUsed("commit", ["other"], ["/Users/eric/commit/file"]), false);
+  assert.equal(isSkillUsed("commit", ["other"], ["/commit-lint"]), false);
   assert.equal(isSkillUsed("commit", ["shell"], ["hello"]), false);
   assert.equal(isSkillUsed("", ["commit"], []), false);
 });
 
-test("aggregateSkills flags used skills and totals used tokens only", () => {
+test("extractSkillNameFromPath and isReadToolName detect canonical SKILL.md paths", () => {
+  assert.equal(extractSkillNameFromPath("/Users/eric/.agents/skills/paseo-plugin/SKILL.md"), "paseo-plugin");
+  assert.equal(extractSkillNameFromPath("C:\\Users\\dev\\.agents\\skills\\ui-ux-pro-max\\SKILL.md"), "ui-ux-pro-max");
+  assert.equal(extractSkillNameFromPath("my-skill/skill.md"), "my-skill");
+  assert.equal(extractSkillNameFromPath("SKILL.md"), null);
+  assert.equal(extractSkillNameFromPath("./SKILL.md"), null);
+  assert.equal(extractSkillNameFromPath("../SKILL.md"), null);
+  assert.equal(extractSkillNameFromPath("/skills/paseo-plugin/references/api.md"), null);
+  assert.equal(extractSkillNameFromPath("/skills/paseo-plugin/SKILL.md.bak"), null);
+
+  assert.equal(isReadToolName("read"), true);
+  assert.equal(isReadToolName("Read"), true);
+  assert.equal(isReadToolName("read_file"), true);
+  assert.equal(isReadToolName("default_api:read_file"), true);
+  assert.equal(isReadToolName("mcp__fs__read_file"), true);
+  assert.equal(isReadToolName("thread_read"), false);
+  assert.equal(isReadToolName("write_file"), false);
+});
+
+test("extractSkillRead handles canonical read/read_file, repeats, partials, empty output, and ignores errors", () => {
+  const canonical = extractSkillRead({
+    type: "tool_call",
+    name: "read",
+    status: "completed",
+    error: null,
+    detail: { type: "read", filePath: "/nonexistent/skills/paseo-plugin/SKILL.md", offset: 1, limit: 100, content: "a".repeat(800) },
+  });
+  assert.deepEqual(canonical, { skillName: "paseo-plugin", content: "a".repeat(800) });
+
+  const unknownReadFile = extractSkillRead({
+    type: "tool_call",
+    name: "default_api:read_file",
+    status: "completed",
+    error: null,
+    detail: {
+      type: "unknown",
+      input: { Path: "/nonexistent/.agents/skills/vercel-react-best-practices/SKILL.md", StartLine: 1, EndLine: 50 },
+      output: { output: "b".repeat(400) },
+    },
+  });
+  assert.deepEqual(unknownReadFile, { skillName: "vercel-react-best-practices", content: "b".repeat(400) });
+
+  const jsonInputRead = extractSkillRead({
+    type: "tool_call",
+    name: "read_file",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: JSON.stringify({ file_path: "skills/debugging/SKILL.md" }), output: "c".repeat(200) },
+  });
+  assert.deepEqual(jsonInputRead, { skillName: "debugging", content: "c".repeat(200) });
+
+  const emptyCompleted = extractSkillRead({
+    type: "tool_call",
+    name: "read",
+    status: "completed",
+    error: null,
+    detail: { type: "read", filePath: "skills/empty-skill/SKILL.md", content: "" },
+  });
+  assert.deepEqual(emptyCompleted, { skillName: "empty-skill", content: "" });
+  assert.equal(estimateSkillContentTokens(""), 0);
+
+  const omittedReadContent = extractSkillRead({
+    type: "tool_call",
+    name: "read_file",
+    status: "completed",
+    error: null,
+    detail: { type: "read", filePath: "/Users/eric/.agents/skills/antigravity-skill/SKILL.md" },
+  });
+  assert.deepEqual(omittedReadContent, { skillName: "antigravity-skill", content: null });
+
+  const omittedUnknownContent = extractSkillRead({
+    type: "tool_call",
+    name: "read_file",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: { Path: "skills/unknown-no-output/SKILL.md" }, output: null },
+  });
+  assert.deepEqual(omittedUnknownContent, { skillName: "unknown-no-output", content: null });
+
+  assert.equal(extractSkillRead({
+    type: "tool_call",
+    name: "read",
+    status: "failed",
+    error: "ENOENT",
+    detail: { type: "read", filePath: "skills/paseo-plugin/SKILL.md", content: "error text" },
+  }), null);
+  assert.equal(extractSkillRead({
+    type: "tool_call",
+    name: "read",
+    status: "running",
+    error: null,
+    detail: { type: "read", filePath: "skills/paseo-plugin/SKILL.md", content: "partial" },
+  }), null);
+  assert.equal(extractSkillRead({
+    type: "tool_call",
+    name: "read",
+    status: "completed",
+    error: "permission denied",
+    detail: { type: "read", filePath: "skills/paseo-plugin/SKILL.md", content: "denied" },
+  }), null);
+  assert.equal(extractSkillRead({
+    type: "tool_call",
+    name: "read_file",
+    status: "completed",
+    error: null,
+    detail: { type: "unknown", input: { path: "skills/paseo-plugin/SKILL.md" }, output: { error: "not found" } },
+  }), null);
+});
+
+test("aggregateSkills works without commands(), combines reads with invocation signals, and separates metadata from content", () => {
+  const noCommands = aggregateSkills([], {
+    toolNames: ["read_file"],
+    userTexts: ["use paseo-plugin"],
+    skillReads: [
+      { skillName: "paseo-plugin", content: "x".repeat(400) },
+      { skillName: "paseo-plugin", content: "y".repeat(800) },
+    ],
+    metadataAvailable: false,
+  });
+  assert.equal(noCommands.skillsAvailable, false);
+  assert.equal(noCommands.loadedSkillsCount, null);
+  assert.equal(noCommands.skillMetadataTokens, null);
+  assert.equal(noCommands.usedSkillMetadataTokens, null);
+  assert.equal(noCommands.usedSkillsCount, 1);
+  assert.equal(noCommands.skillReads, 2);
+  assert.equal(noCommands.skillContentTokens, 300);
+  assert.equal(noCommands.skills.length, 1);
+  assert.deepEqual(noCommands.skills[0], {
+    name: "paseo-plugin",
+    used: true,
+    reads: 2,
+    unmeasuredReads: 0,
+    contentTokens: 300,
+    metadataTokens: null,
+    signals: { read: true, toolCall: false, slashMention: false },
+  });
+
+  const unmeasuredOnly = aggregateSkills([], {
+    skillReads: [
+      { skillName: "agy-one", content: null },
+      { skillName: "agy-one", content: null },
+    ],
+    metadataAvailable: false,
+  });
+  assert.equal(unmeasuredOnly.skillReads, 2);
+  assert.equal(unmeasuredOnly.unmeasuredSkillReads, 2);
+  assert.equal(unmeasuredOnly.skillContentTokens, null);
+  assert.equal(unmeasuredOnly.skills[0].reads, 2);
+  assert.equal(unmeasuredOnly.skills[0].unmeasuredReads, 2);
+  assert.equal(unmeasuredOnly.skills[0].contentTokens, null);
+
+  const mixed = aggregateSkills([], {
+    skillReads: [
+      { skillName: "mixed-skill", content: null },
+      { skillName: "mixed-skill", content: "z".repeat(400) },
+      { skillName: "empty-skill", content: "" },
+    ],
+    metadataAvailable: false,
+  });
+  assert.equal(mixed.skillReads, 3);
+  assert.equal(mixed.unmeasuredSkillReads, 1);
+  assert.equal(mixed.skillContentTokens, 100);
+  const mixedByName = Object.fromEntries(mixed.skills.map((row) => [row.name, row]));
+  assert.equal(mixedByName["mixed-skill"].reads, 2);
+  assert.equal(mixedByName["mixed-skill"].unmeasuredReads, 1);
+  assert.equal(mixedByName["mixed-skill"].contentTokens, 100);
+  assert.equal(mixedByName["empty-skill"].reads, 1);
+  assert.equal(mixedByName["empty-skill"].unmeasuredReads, 0);
+  assert.equal(mixedByName["empty-skill"].contentTokens, 0);
+
   const entries = [
     { name: "commit", description: "Create commits" },
-    { name: "review", description: "Review code" },
+    { name: "antigravity-guide", description: "Guide for Antigravity" },
+    { name: "unused", description: "Never invoked" },
   ];
-  const { skills, skillTokens } = aggregateSkills(entries, { toolNames: ["commit"], userTexts: ["hi"] });
-  const byName = Object.fromEntries(skills.map((row) => [row.name, row]));
+  const combined = aggregateSkills(entries, {
+    toolNames: ["commit"],
+    userTexts: ["please /commit"],
+    skillReads: [
+      { skillName: "antigravity_guide", content: "a".repeat(1200) },
+      { skillName: "local-only", content: "b".repeat(400) },
+    ],
+    metadataAvailable: true,
+  });
+  assert.equal(combined.skillsAvailable, true);
+  assert.equal(combined.loadedSkillsCount, 3);
+  assert.equal(combined.usedSkillsCount, 3);
+  assert.equal(combined.skillReads, 2);
+  assert.equal(combined.skillContentTokens, 400);
+  const byName = Object.fromEntries(combined.skills.map((row) => [row.name, row]));
   assert.equal(byName.commit.used, true);
-  assert.equal(byName.review.used, false);
-  assert.equal(skillTokens, byName.commit.tokens);
-  const all = aggregateSkills(entries);
-  assert.ok(all.skills.every((row) => row.used));
-  assert.equal(all.skillTokens, all.skills.reduce((sum, row) => sum + row.tokens, 0));
+  assert.equal(byName.commit.reads, 0);
+  assert.equal(byName.commit.contentTokens, 0);
+  assert.deepEqual(byName.commit.signals, { read: false, toolCall: true, slashMention: true });
+  assert.equal(byName["antigravity-guide"].reads, 1);
+  assert.equal(byName["antigravity-guide"].contentTokens, 300);
+  assert.ok(byName["antigravity-guide"].metadataTokens > 0);
+  assert.equal(byName["local-only"].metadataTokens, null);
+  assert.equal(byName.unused.used, false);
+  assert.equal(combined.skillMetadataTokens, byName.commit.metadataTokens + byName["antigravity-guide"].metadataTokens + byName.unused.metadataTokens);
+  assert.equal(combined.usedSkillMetadataTokens, byName.commit.metadataTokens + byName["antigravity-guide"].metadataTokens);
+});
+
+test("aggregateSkills bounds rows to MAX_SKILLS while preserving used priority and exact totals", () => {
+  const entries = Array.from({ length: MAX_SKILLS + 8 }, (_, idx) => ({
+    name: `loaded-${String(idx).padStart(2, "0")}`,
+    description: "x".repeat(400),
+  }));
+  const reads = Array.from({ length: MAX_SKILLS + 5 }, (_, idx) => ({
+    skillName: `read-${String(idx).padStart(2, "0")}`,
+    content: "y".repeat(40 * (idx + 1)),
+  }));
+  const summary = aggregateSkills(entries, { skillReads: reads, metadataAvailable: true });
+  assert.equal(summary.skills.length, MAX_SKILLS);
+  assert.ok(summary.skills.every((row) => row.used));
+  assert.equal(summary.usedSkillsCount, MAX_SKILLS + 5);
+  assert.equal(summary.loadedSkillsCount, MAX_SKILLS + 8);
+  assert.equal(summary.skillReads, MAX_SKILLS + 5);
+  const expectedContent = reads.reduce((sum, r) => sum + estimateSkillContentTokens(r.content), 0);
+  assert.equal(summary.skillContentTokens, expectedContent);
+  assert.ok(summary.skillContentTokens > summary.skills.reduce((sum, row) => sum + row.contentTokens, 0));
+});
+
+test("createContextReader reads SKILL.md without commands() and does not double count context parts or overhead", async () => {
+  const readContent = "s".repeat(1600);
+  const timelineEntries = [
+    {
+      provider: "pi",
+      item: {
+        type: "tool_call",
+        callId: "c1",
+        name: "read",
+        status: "completed",
+        error: null,
+        detail: { type: "read", filePath: "/Users/eric/.agents/skills/paseo-plugin/SKILL.md", content: readContent },
+      },
+    },
+    {
+      provider: "pi",
+      item: {
+        type: "tool_call",
+        callId: "c2",
+        name: "read",
+        status: "failed",
+        error: "ENOENT",
+        detail: { type: "read", filePath: "/Users/eric/.agents/skills/paseo-plugin/SKILL.md", content: "missing" },
+      },
+    },
+    {
+      provider: "pi",
+      item: { type: "user_message", text: "u".repeat(400) },
+    },
+  ];
+  const controller = new AbortController();
+  const reader = createContextReader(controller.signal);
+  const result = await reader({ agentId: "agent-1" }, {
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({}),
+          current: () => ({ lastUsage: { contextWindowUsedTokens: 2000, contextWindowMaxTokens: 10000 } }),
+          timeline: {
+            refetch: async () => ({ entries: timelineEntries, hasOlder: false, startCursor: null }),
+          },
+          commands: async () => ({ error: "unsupported", commands: [], requestId: "r1", agentId: "agent-1" }),
+        }),
+      },
+    },
+  });
+
+  assert.equal(result.skillsAvailable, false);
+  assert.equal(result.loadedSkillsCount, null);
+  assert.equal(result.skillMetadataTokens, null);
+  assert.equal(result.usedSkillsCount, 1);
+  assert.equal(result.skillReads, 1);
+  assert.equal(result.skillContentTokens, 400);
+  assert.equal(result.skills[0].name, "paseo-plugin");
+  const partsSum = result.parts.reduce((sum, part) => sum + part.tokens, 0);
+  assert.equal(result.estimatedTokens, partsSum);
+  assert.equal(result.overheadTokens, Math.max(0, 2000 - result.estimatedTokens));
+});
+
+test("skill content estimates full observed text without MAX_ITEM_CHARS cap while keeping context parts capped", async () => {
+  const hugeContent = "x".repeat(40_000);
+  assert.equal(estimateSkillContentTokens(hugeContent), 10_000);
+
+  const agg = aggregateSkills([], {
+    skillReads: [{ skillName: "big-skill", content: hugeContent }],
+    metadataAvailable: false,
+  });
+  assert.equal(agg.skillContentTokens, 10_000);
+  assert.equal(agg.skills[0].contentTokens, 10_000);
+
+  const reader = createContextReader(new AbortController().signal);
+  const result = await reader({ agentId: "agent-1" }, {
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({}),
+          current: () => ({ lastUsage: { contextWindowUsedTokens: 30_000, contextWindowMaxTokens: 100_000 } }),
+          timeline: {
+            refetch: async () => ({
+              entries: [
+                {
+                  provider: "pi",
+                  item: {
+                    type: "tool_call",
+                    callId: "c1",
+                    name: "read",
+                    status: "completed",
+                    error: null,
+                    detail: { type: "read", filePath: "/skills/big-tool-skill/SKILL.md", content: hugeContent },
+                  },
+                },
+                {
+                  provider: "pi",
+                  item: {
+                    type: "tool_call",
+                    callId: "c2",
+                    name: "mcp__fs__read_file",
+                    status: "completed",
+                    error: null,
+                    detail: { type: "unknown", input: { path: "/skills/big-mcp-skill/SKILL.md" }, output: hugeContent },
+                  },
+                },
+              ],
+              hasOlder: false,
+              startCursor: null,
+            }),
+          },
+          commands: async () => ({ error: "unsupported", commands: [], requestId: "r1", agentId: "agent-1" }),
+        }),
+      },
+    },
+  });
+
+  const byPart = Object.fromEntries(result.parts.map((part) => [part.part, part]));
+  // Overall context parts stay capped at MAX_ITEM_CHARS (5,000 tokens per item), while skill attribution is uncapped (10,000 each).
+  assert.equal(byPart.tools.tokens, 5_000);
+  assert.equal(byPart.mcp.tokens, 5_000);
+  assert.equal(result.estimatedTokens, 10_000);
+  assert.equal(result.skillContentTokens, 20_000);
+  assert.ok(result.skillContentTokens > result.estimatedTokens);
 });
 
 test("contextPillLabel prefers authoritative percent, then estimate", () => {

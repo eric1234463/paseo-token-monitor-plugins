@@ -18,6 +18,8 @@ The tokens pill shows average throughput for the last completed turn, measured a
 
 The cache pill shows the cache ratio from the latest reported usage in the current chat with a countdown to expiry. Expiry assumes a five minute idle TTL and is a freshness hint rather than a billing signal. Claude, Codex, Devin, and Antigravity report cache reads; Grok cache ratio is unavailable.
 
+The context pill estimates visible timeline usage by content part and shows a per-skill breakdown without reading the filesystem. Successful canonical `read` and `read_file` calls for `.../<skill>/SKILL.md` are counted and estimated from full observed returned output (~4 chars/token, uncapped, including repeated and partial reads, excluding failed or incomplete calls; completed reads that omit returned text still count as reads and report content as unavailable rather than zero), alongside tool-call and `/mention` invocation signals. Observed `SKILL.md` content maps to Tool calls or MCP tools (not additive, though uncapped skill estimates can exceed 20,000-char capped part rows) and stays separate from loaded `commands()` metadata in System prompt overhead. Context scans cover up to the latest 1,000 timeline items, reflect observed history rather than guaranteed post-compaction residency, and bound listed skill rows while retaining full totals.
+
 ## Token history
 
 The sidebar starts with a Codex and Claude account overview that shares the pills query and refresh. Provider tabs for Codex, Claude, Grok, Devin, and Antigravity show model totals grouped by provider and model, with input, cache input, total input, and output. Input excludes cache reads; total input is input plus cache reads.
