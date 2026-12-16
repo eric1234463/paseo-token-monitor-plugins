@@ -6,7 +6,7 @@ Draft for Token analyst · 2026-12-16 UTC+8 · source baseline 7d1d4e8 · SDK 0.
 
 Help an operator answer three questions from the existing Context pill. What occupies the window? Where did this task spend tokens? Which repeated work could move into a filter, helper, skill or script, and how can we verify the gain?
 
-Analyze locally on demand. Never invoke an LLM, execute a suggested command, edit rules, disable tools, or send telemetry. Preserve the existing quota, STOP, speed, cache, history and handoff interfaces. This document specifies future behavior. Existing readers provide evidence, not a complete profiler.
+Analyze locally on demand. Never invoke an LLM, execute a suggested command, edit rules, disable tools, or send telemetry. Preserve speed, cache and history. Use Paseo’s native account usage and provider switching controls. This document specifies future behavior. Existing readers provide evidence, not a complete profiler.
 
 ## Evidence and capability gates
 
@@ -91,7 +91,7 @@ Keep the existing compact Usage entry and desktop Context pill. No additional co
 | Waste | Ranked findings with affected volume, overlap and confidence | Filter by rule or tool, open first and repeated events, show reason and suggested change. Use local event references if timeline navigation is unavailable. |
 | Automation | Local hints, workspace opt-in, recurring sequences and measured comparisons | Expand trace, view parameters and safeguards, compare labeled versions, disable or clear saved analysis. |
 
-At 320 px use a single column, scrollable view selector and stacked metric rows. At desktop widths align numeric columns. Use accessible labels, keyboard focus, text equivalents for charts and confidence text independent of color. Distinguish loading, no events, no matching patterns, unsupported provider, denied source, stale snapshot and partial scan. Render available panels independently. Never display missing usage as zero. Preserve the compact STOP warning.
+At 320 px use a single column, scrollable view selector and stacked metric rows. At desktop widths align numeric columns. Use accessible labels, keyboard focus, text equivalents for charts and confidence text independent of color. Distinguish loading, no events, no matching patterns, unsupported provider, denied source, stale snapshot and partial scan. Render available panels independently. Never display missing usage as zero. Keep Speed, Cache and Context accessible through the compact Usage pill.
 
 ## Service and storage boundaries
 
@@ -117,7 +117,7 @@ Default storage is memory-only. After opt-in persist only workspace-scoped keyed
 | A10 | A→B→C twice in one session and once in another, same workspace and typed slots | One maximal recommendation after opt-in. No cross-workspace match, no overlapping inflation, no automatic execution. |
 | A11 | Baseline five successes plus one failure totaling 600 tokens, candidate five successes totaling 450 | 120 versus 90 per success, 25% reduction. Zero successes hides ratio. Quality regression suppresses endorsement. |
 | A12 | Invalid session ID, symlink escape, changed agent mid-read, revoked opt-in | No broad database query, no unauthorized read, no stale render, stored summaries removed. |
-| A13 | 320 px and desktop, keyboard and screen reader, denied logs and offline provider | All views reachable, STOP intact, clear source limitations, no blocked composer. |
+| A13 | 320 px and desktop, keyboard and screen reader, denied logs and offline provider | All views reachable, no duplicate account limits, clear source limitations, no blocked composer. |
 | A14 | Compare native and displayed totals for each supported adapter with real consented samples | Record per-provider verification independently. Fixture-only adapters retain provisional labels until reconciled. |
 
 Implementation exit requires parser and rule fixtures, RPC isolation tests, native reconciliation for verified adapters, and interactive compact and desktop checks. Deliver accounting first, then attribution and findings, then opt-in discovery and comparisons. No dependency on automation for basic output visibility.

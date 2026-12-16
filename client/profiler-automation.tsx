@@ -1,5 +1,5 @@
 import { TextInput } from "@getpaseo/plugin/client/react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type {
   AutomationKind,
@@ -40,6 +40,12 @@ const directionalText: Record<DirectionalLabel, string> = {
   suppressed: "Comparison suppressed",
 };
 
+const outcomeLabels: Record<TaskOutcome, string> = {
+  success: "Success",
+  failure: "Failure",
+  unknown: "Unknown",
+};
+
 function RecommendationCard({
   rec,
   expanded,
@@ -57,27 +63,27 @@ function RecommendationCard({
   return (
     <View
       style={{
-        padding: 10,
+        padding: 12,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: expanded ? theme.colors.accent : theme.colors.border,
         backgroundColor: theme.colors.surface2,
-        gap: 6,
+        gap: 8,
       }}
     >
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
             {rec.steps.map((s) => s.operation).join(" → ") || rec.signatureKey}
           </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
             {rec.occurrenceCount} occurrence{rec.occurrenceCount === 1 ? "" : "s"} across {rec.distinctSessions} session{rec.distinctSessions === 1 ? "" : "s"} · median {rec.medianCalls} calls
           </Text>
         </View>
         <BadgeTag text={kindLabels[effectiveKind]} tone={effectiveKind === "review_sequence" ? "warning" : "accent"} theme={theme} />
       </View>
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <BadgeTag
           text={confidenceText(rec.confidence)}
           tone={rec.confidence === "high" ? "success" : rec.confidence === "medium" ? "warning" : "neutral"}
@@ -91,6 +97,7 @@ function RecommendationCard({
         value={`${formatTokenCount(rec.repeatedSpanTokens, true)} tokens`}
         compact={compact}
         theme={theme}
+        prominent
       />
       <MetricRow
         label="Argument vs return volume"
@@ -106,51 +113,53 @@ function RecommendationCard({
         accessibilityState={{ expanded }}
         onPress={onToggle}
         style={{
-          minHeight: 40,
-          paddingHorizontal: 10,
+          minHeight: 44,
+          paddingHorizontal: 12,
           borderRadius: 6,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
           backgroundColor: theme.colors.surface1,
           justifyContent: "center",
           alignItems: "center",
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
           {expanded ? "Hide trace & safeguards" : "Expand trace & safeguards"}
         </Text>
       </Pressable>
 
       {expanded ? (
-        <View style={{ gap: 6, paddingTop: 4 }}>
+        <View style={{ gap: 8, paddingTop: 4 }}>
           {rec.steps.map((step, idx) => (
-            <View key={`${step.signature}-${idx}`} style={{ padding: 6, borderRadius: 4, backgroundColor: theme.colors.surface1, gap: 2 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
+            <View key={`${step.signature}-${idx}`} style={{ padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface1, gap: 2 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
                 Step {idx + 1}: {step.toolFamily}.{step.operation}
               </Text>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                 Slots: {step.slots.join(", ") || "none"} · Result shape: {step.resultShape}
               </Text>
             </View>
           ))}
           {rec.proposedInputSlots.length > 0 ? (
-            <Text style={{ color: theme.colors.foreground, fontSize: 11 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>
               Proposed input slots: {rec.proposedInputSlots.join(", ")}
             </Text>
           ) : null}
           {rec.minimalResultFields.length > 0 ? (
-            <Text style={{ color: theme.colors.foreground, fontSize: 11 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>
               Minimal result fields: {rec.minimalResultFields.join(", ")}
             </Text>
           ) : null}
           {rec.decisionsLeftToModel.length > 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               Decisions left to model: {rec.decisionsLeftToModel.join(" · ")}
             </Text>
           ) : null}
-          <Text style={{ color: theme.colors.statusWarning, fontSize: 11, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.statusWarning, fontSize: 12, fontWeight: "600" }}>
             Safeguards (advisory only — never auto-executed or installed): {rec.reviewChecklist.length > 0 ? rec.reviewChecklist.join(" · ") : "Review permissions, freshness, and error handling before implementing."}
           </Text>
           {rec.missingCoverage.length > 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               Missing coverage: {rec.missingCoverage.join(" · ")}
             </Text>
           ) : null}
@@ -189,7 +198,7 @@ function ComparisonCard({
       }
       theme={theme}
     >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {comparison.provider} · scope {comparison.scope} · band {comparison.workloadBand}
       </Text>
       {comparison.suppressionReasons.length > 0 ? (
@@ -203,14 +212,14 @@ function ComparisonCard({
       <MetricRow
         label={`Baseline (${baseline.workflowVersion})`}
         value={`${baseline.successes}/${baseline.attempts} ok · ${formatMetricValue(baseline.tokensPerSuccess)} / success`}
-        note={`I ${formatMetricValue(baseline.inputPerSuccess)} · C ${formatMetricValue(baseline.cacheReadPerSuccess)} · N ${formatMetricValue(baseline.nonReadInputPerSuccess)} · O ${formatMetricValue(baseline.outputPerSuccess)} · failures ${baseline.failures} · excluded ${baseline.excludedUnknown + baseline.excludedIncomplete}`}
+        note={`Input ${formatMetricValue(baseline.inputPerSuccess)} (fresh ${formatMetricValue(baseline.nonReadInputPerSuccess)}, cached ${formatMetricValue(baseline.cacheReadPerSuccess)}) · Output ${formatMetricValue(baseline.outputPerSuccess)} · failures ${baseline.failures} · excluded ${baseline.excludedUnknown + baseline.excludedIncomplete}`}
         compact={compact}
         theme={theme}
       />
       <MetricRow
         label={`Candidate (${candidate.workflowVersion})`}
         value={`${candidate.successes}/${candidate.attempts} ok · ${formatMetricValue(candidate.tokensPerSuccess)} / success`}
-        note={`I ${formatMetricValue(candidate.inputPerSuccess)} · C ${formatMetricValue(candidate.cacheReadPerSuccess)} · N ${formatMetricValue(candidate.nonReadInputPerSuccess)} · O ${formatMetricValue(candidate.outputPerSuccess)} · failures ${candidate.failures} · excluded ${candidate.excludedUnknown + candidate.excludedIncomplete}`}
+        note={`Input ${formatMetricValue(candidate.inputPerSuccess)} (fresh ${formatMetricValue(candidate.nonReadInputPerSuccess)}, cached ${formatMetricValue(candidate.cacheReadPerSuccess)}) · Output ${formatMetricValue(candidate.outputPerSuccess)} · failures ${candidate.failures} · excluded ${candidate.excludedUnknown + candidate.excludedIncomplete}`}
         compact={compact}
         theme={theme}
       />
@@ -224,6 +233,7 @@ function ComparisonCard({
         note={comparison.observationalNote}
         compact={compact}
         theme={theme}
+        prominent
       />
     </SectionCard>
   );
@@ -258,14 +268,24 @@ export function ProfilerAutomationView({
   const [rawTaskClass, setTaskClass] = useState("general");
   const [rawWorkflowVersion, setWorkflowVersion] = useState("v1");
   const [rawOutcome, setOutcome] = useState<TaskOutcome>("success");
-  const [childrenText, setChildrenText] = useState("");
+  const [rawChildrenText, setChildrenText] = useState("");
   const [rawChecksPassed, setChecksPassed] = useState<boolean>(true);
+  const [rawPendingConfirm, setPendingConfirm] = useState<"opt_out" | "clear" | null>(null);
+  const [rawShowPrivacyDetails, setShowPrivacyDetails] = useState(false);
 
   const expandedTraceId = typeof rawExpandedTrace === "string" ? rawExpandedTrace : null;
   const taskClass = typeof rawTaskClass === "string" ? rawTaskClass : "general";
   const workflowVersion = typeof rawWorkflowVersion === "string" ? rawWorkflowVersion : "v1";
   const outcome: TaskOutcome = rawOutcome === "failure" || rawOutcome === "unknown" ? rawOutcome : "success";
+  const childrenText = typeof rawChildrenText === "string" ? rawChildrenText : "";
   const checksPassed = typeof rawChecksPassed === "boolean" ? rawChecksPassed : true;
+  const pendingConfirm: "opt_out" | "clear" | null =
+    rawPendingConfirm === "opt_out" || rawPendingConfirm === "clear" ? rawPendingConfirm : null;
+  const showPrivacyDetails = Boolean(rawShowPrivacyDetails);
+
+  useEffect(() => {
+    setPendingConfirm(null);
+  }, [agentId]);
 
   const automation = snapshot?.automation;
   if (!automation) {
@@ -284,7 +304,7 @@ export function ProfilerAutomationView({
   const persistenceBlocked = !automation.persistenceAvailable;
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       <SectionCard
         title="Workspace analysis & privacy"
         trailing={
@@ -302,48 +322,102 @@ export function ProfilerAutomationView({
         }
         theme={theme}
       >
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
           {automation.optInEnabled
             ? `Workspace opt-in enabled · rolling ${automation.windowDays}-day window · ${automation.sampledSessionCount} sampled session(s).`
             : "Default is memory-only for the current session. Cross-session discovery is opt-in per workspace."}
           {automation.incompleteHistory ? " Incomplete session histories marked." : ""}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          Stores only keyed digests, allowlisted read shapes, anonymous task/version IDs, counters and timestamps — never raw paths, prompts, code, arguments, credentials or error bodies.
-        </Text>
+
+        <ActionButton
+          label={showPrivacyDetails ? "Hide storage details" : "What gets stored"}
+          accessibilityLabel={showPrivacyDetails ? "Hide workspace storage details" : "Show what gets stored locally"}
+          onPress={() => setShowPrivacyDetails((prev) => !prev)}
+          theme={theme}
+        />
+        {showPrivacyDetails ? (
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+            Stores only keyed digests, allowlisted read shapes, anonymous task/version IDs, counters and timestamps — never raw paths, prompts, code, arguments, credentials or error bodies.
+          </Text>
+        ) : null}
 
         {actionError ? <StateBanner tone="danger" title="Action failed" detail={actionError} theme={theme} /> : null}
         {actionMessage ? <StateBanner tone="info" title="Updated" detail={actionMessage} theme={theme} /> : null}
 
-        <View style={{ flexDirection: compact ? "column" : "row", flexWrap: "wrap", gap: 8 }}>
-          {onSetConsent ? (
-            <ActionButton
-              label={automation.optInEnabled ? "Opt out & delete saved summaries" : "Enable workspace opt-in"}
-              tone={automation.optInEnabled ? "danger" : "accent"}
-              disabled={Boolean(actionPending) || (persistenceBlocked && !automation.optInEnabled)}
-              onPress={() => {
-                void onSetConsent({ agentId, optIn: !automation.optInEnabled });
-              }}
-              theme={theme}
-            />
-          ) : null}
-          {onDeleteData ? (
-            <ActionButton
-              label="Clear saved analysis"
-              tone="danger"
-              disabled={Boolean(actionPending) || persistenceBlocked}
-              onPress={() => {
-                void onDeleteData({ agentId, scope: "workspace" });
-              }}
-              theme={theme}
-            />
-          ) : null}
-        </View>
+        {pendingConfirm ? (
+          <View
+            accessibilityRole="alert"
+            style={{
+              padding: 10,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: theme.colors.statusDanger,
+              backgroundColor: theme.colors.surface2,
+              gap: 8,
+            }}
+          >
+            <Text style={{ color: theme.colors.statusDanger, fontSize: 14, fontWeight: "600" }}>
+              {pendingConfirm === "opt_out"
+                ? "Opt out and permanently delete all saved workspace summaries?"
+                : "Permanently clear saved workspace summaries and rotate storage key?"}
+            </Text>
+            <View style={{ flexDirection: compact ? "column" : "row", flexWrap: "wrap", gap: 8 }}>
+              <ActionButton
+                label={pendingConfirm === "opt_out" ? "Confirm opt-out" : "Confirm clear"}
+                tone="danger"
+                disabled={Boolean(actionPending)}
+                onPress={() => {
+                  const action = pendingConfirm;
+                  setPendingConfirm(null);
+                  if (action === "opt_out" && onSetConsent) {
+                    void onSetConsent({ agentId, optIn: false });
+                  } else if (action === "clear" && onDeleteData) {
+                    void onDeleteData({ agentId, scope: "workspace" });
+                  }
+                }}
+                theme={theme}
+              />
+              <ActionButton
+                label="Cancel"
+                disabled={Boolean(actionPending)}
+                onPress={() => setPendingConfirm(null)}
+                theme={theme}
+              />
+            </View>
+          </View>
+        ) : (
+          <View style={{ flexDirection: compact ? "column" : "row", flexWrap: "wrap", gap: 8 }}>
+            {onSetConsent ? (
+              <ActionButton
+                label={automation.optInEnabled ? "Opt out & delete saved summaries" : "Enable workspace opt-in"}
+                tone={automation.optInEnabled ? "danger" : "accent"}
+                disabled={Boolean(actionPending) || (persistenceBlocked && !automation.optInEnabled)}
+                onPress={() => {
+                  if (automation.optInEnabled) {
+                    setPendingConfirm("opt_out");
+                  } else {
+                    void onSetConsent({ agentId, optIn: true });
+                  }
+                }}
+                theme={theme}
+              />
+            ) : null}
+            {onDeleteData ? (
+              <ActionButton
+                label="Clear saved analysis"
+                tone="danger"
+                disabled={Boolean(actionPending) || persistenceBlocked}
+                onPress={() => setPendingConfirm("clear")}
+                theme={theme}
+              />
+            ) : null}
+          </View>
+        )}
       </SectionCard>
 
       <SectionCard title={`Local session hints (${automation.localHints.length})`} theme={theme}>
         {automation.localHints.length === 0 ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             No repeated read chains or large-result filter hints detected in this session.
           </Text>
         ) : (
@@ -362,11 +436,11 @@ export function ProfilerAutomationView({
 
       <SectionCard title={`Recurring cross-session sequences (${automation.recurringRecommendations.length})`} theme={theme}>
         {!automation.optInEnabled ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             Enable workspace opt-in to discover recurring sequences across sessions (≥ 3 occurrences across ≥ 2 sessions).
           </Text>
         ) : automation.recurringRecommendations.length === 0 ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             No matching recurring patterns across opted-in sessions yet.
           </Text>
         ) : (
@@ -385,13 +459,13 @@ export function ProfilerAutomationView({
 
       <SectionCard title="Verification of benefits" theme={theme}>
         {onSetTaskLabel ? (
-          <View style={{ gap: 8, padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface2 }}>
-            <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+          <View style={{ gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface2 }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
               Label current task version & outcome
             </Text>
             <View style={{ flexDirection: compact ? "column" : "row", gap: 8 }}>
               <View style={{ flex: 1, gap: 4 }}>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>Task class</Text>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>Task class</Text>
                 <TextInput
                   accessibilityLabel="Task class"
                   value={taskClass}
@@ -399,17 +473,19 @@ export function ProfilerAutomationView({
                   placeholder="e.g. bugfix"
                   placeholderTextColor={theme.colors.foregroundMuted}
                   style={{
+                    minHeight: 44,
                     color: theme.colors.foreground,
                     backgroundColor: theme.colors.surface1,
                     borderColor: theme.colors.border,
                     borderWidth: 1,
                     borderRadius: 6,
-                    padding: 8,
+                    padding: 10,
+                    fontSize: 14,
                   }}
                 />
               </View>
               <View style={{ flex: 1, gap: 4 }}>
-                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>Workflow version</Text>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>Workflow version</Text>
                 <TextInput
                   accessibilityLabel="Workflow version"
                   value={workflowVersion}
@@ -417,40 +493,66 @@ export function ProfilerAutomationView({
                   placeholder="e.g. v2"
                   placeholderTextColor={theme.colors.foregroundMuted}
                   style={{
+                    minHeight: 44,
                     color: theme.colors.foreground,
                     backgroundColor: theme.colors.surface1,
                     borderColor: theme.colors.border,
                     borderWidth: 1,
                     borderRadius: 6,
-                    padding: 8,
+                    padding: 10,
+                    fontSize: 14,
                   }}
                 />
               </View>
             </View>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              {(["success", "failure", "unknown"] as const).map((choice) => (
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>Outcome & checks</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {(["success", "failure", "unknown"] as const).map((choice) => (
+                  <ActionButton
+                    key={choice}
+                    label={outcomeLabels[choice]}
+                    accessibilityLabel={`Outcome ${outcomeLabels[choice]}`}
+                    selected={outcome === choice}
+                    onPress={() => setOutcome(choice)}
+                    theme={theme}
+                  />
+                ))}
                 <ActionButton
-                  key={choice}
-                  label={choice}
-                  selected={outcome === choice}
-                  onPress={() => setOutcome(choice)}
+                  label={checksPassed ? "Checks: pass" : "Checks: fail"}
+                  accessibilityLabel={checksPassed ? "Required checks passed" : "Required checks failed"}
+                  selected={!checksPassed}
+                  tone={!checksPassed ? "danger" : "default"}
+                  onPress={() => setChecksPassed((prev) => !prev)}
                   theme={theme}
                 />
-              ))}
-              <ActionButton
-                label={checksPassed ? "Checks: pass" : "Checks: fail"}
-                selected={!checksPassed}
-                tone={!checksPassed ? "danger" : "default"}
-                onPress={() => setChecksPassed((prev) => !prev)}
-                theme={theme}
+              </View>
+            </View>
+            <View style={{ gap: 4 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                Child agent IDs (optional)
+              </Text>
+              <TextInput
+                accessibilityLabel="Child agent IDs (optional)"
+                value={childrenText}
+                onChangeText={setChildrenText}
+                placeholder="Comma-separated agent IDs"
+                placeholderTextColor={theme.colors.foregroundMuted}
+                style={{
+                  minHeight: 44,
+                  color: theme.colors.foreground,
+                  backgroundColor: theme.colors.surface1,
+                  borderColor: theme.colors.border,
+                  borderWidth: 1,
+                  borderRadius: 6,
+                  padding: 10,
+                  fontSize: 14,
+                }}
               />
             </View>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               One sample per session. Relabeling replaces the previous sample.
             </Text>
-            <TextInput accessibilityLabel="Child agent IDs" value={childrenText} onChangeText={setChildrenText}
-              placeholder="Optional child agent IDs, comma separated" placeholderTextColor={theme.colors.foregroundMuted}
-              style={{ color: theme.colors.foreground, backgroundColor: theme.colors.surface1, padding: 8, borderRadius: 6 }} />
             <ActionButton
               label="Save task label"
               tone="accent"
@@ -458,7 +560,7 @@ export function ProfilerAutomationView({
               onPress={() => {
                 void onSetTaskLabel({
                   agentId,
-                  linkedChildAgentIds: (childrenText || "").split(",").map(s => s.trim()).filter(Boolean),
+                  linkedChildAgentIds: (childrenText || "").split(",").map((s) => s.trim()).filter(Boolean),
                   taskClass: taskClass.trim(),
                   workflowVersion: workflowVersion.trim(),
                   outcome,
@@ -473,7 +575,7 @@ export function ProfilerAutomationView({
         ) : null}
 
         {automation.comparisons.length === 0 ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             No matched before/after cohort comparisons recorded yet.
           </Text>
         ) : (

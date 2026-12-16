@@ -9,6 +9,7 @@ import type {
 import {
   ActionButton,
   BadgeTag,
+  MetricRow,
   SectionCard,
   StateBanner,
   confidenceText,
@@ -44,20 +45,20 @@ function FindingEventRef({
 }) {
   const span = spansById.get(eventId);
   return (
-    <View style={{ padding: 6, borderRadius: 4, backgroundColor: theme.colors.surface1, gap: 2 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600" }}>
+    <View style={{ padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface1, gap: 4 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>
           {label}: {span ? span.previewLabel : eventId}
         </Text>
         {span ? (
-          <Text style={{ color: theme.colors.foreground, fontSize: 11, fontVariant: ["tabular-nums"] }}>
-            {formatTokenCount(span.estimatedTokens, true)} tok
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+            {formatTokenCount(span.estimatedTokens, true)} tokens
           </Text>
         ) : null}
       </View>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         {span
-          ? `Ref ${span.itemId} · ${span.turnId ? `Turn ${span.turnId}` : `Seg ${span.segmentIndex}`}${span.toolName ? ` · ${span.toolName}` : ""}${span.partial ? " · partial" : ""}`
+          ? `Ref ${span.itemId} · ${span.turnId ? `Turn ${span.turnId}` : `Segment ${span.segmentIndex}`}${span.toolName ? ` · ${span.toolName}` : ""}${span.partial ? " · partial" : ""}`
           : `Local event reference ${eventId} (timeline navigation unavailable)`}
       </Text>
     </View>
@@ -84,29 +85,29 @@ function WasteFindingCard({
   return (
     <View
       style={{
-        padding: 10,
+        padding: 12,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: expanded ? theme.colors.accent : theme.colors.border,
         backgroundColor: theme.colors.surface2,
-        gap: 6,
+        gap: 8,
       }}
     >
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
         <View style={{ flex: 1, gap: 2 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{finding.title}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{finding.title}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
             {ruleLabels[finding.ruleId]} · {finding.matchedCount} match{finding.matchedCount === 1 ? "" : "es"}
             {finding.toolName ? ` · ${finding.toolName}` : ""}
             {finding.skillName ? ` · skill:${finding.skillName}` : ""}
           </Text>
         </View>
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
           {affectedLabel}
         </Text>
       </View>
 
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <BadgeTag text={confidenceText(finding.confidence)} tone={confidenceTone(finding.confidence)} theme={theme} />
         <BadgeTag text={finding.scope === "current_segment" ? "Current segment" : "Scanned history"} theme={theme} />
         {finding.overlapTokens > 0 ? (
@@ -114,15 +115,10 @@ function WasteFindingCard({
         ) : null}
       </View>
 
-      <Text style={{ color: theme.colors.foreground, fontSize: 12 }}>{finding.reason}</Text>
-      <Text style={{ color: theme.colors.accent, fontSize: 12, fontWeight: "600" }}>
-        Suggested change: {finding.suggestedAction}
+      <Text style={{ color: theme.colors.foreground, fontSize: 14 }}>{finding.reason}</Text>
+      <Text style={{ color: theme.colors.accent, fontSize: 14, fontWeight: "600" }}>
+        Suggested fix: {finding.suggestedAction}
       </Text>
-      {finding.limitations.length > 0 ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          Limitations: {finding.limitations.join(" · ")}
-        </Text>
-      ) : null}
 
       <Pressable
         accessibilityRole="button"
@@ -130,21 +126,28 @@ function WasteFindingCard({
         accessibilityState={{ expanded }}
         onPress={onToggle}
         style={{
-          minHeight: 40,
-          paddingHorizontal: 10,
+          minHeight: 44,
+          paddingHorizontal: 12,
           borderRadius: 6,
+          borderWidth: 1,
+          borderColor: theme.colors.border,
           backgroundColor: theme.colors.surface1,
           justifyContent: "center",
           alignItems: "center",
         }}
       >
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
           {expanded ? "Hide evidence" : "Open evidence"}
         </Text>
       </Pressable>
 
       {expanded ? (
-        <View style={{ gap: 4 }}>
+        <View style={{ gap: 8 }}>
+          {finding.limitations.length > 0 ? (
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              Limitations: {finding.limitations.join(" · ")}
+            </Text>
+          ) : null}
           {finding.firstEventId ? (
             <FindingEventRef label="First event" eventId={finding.firstEventId} spansById={spansById} theme={theme} />
           ) : null}
@@ -169,7 +172,7 @@ function WasteFindingCard({
                 />
               ))
             ) : (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                 No local event references attached to this finding.
               </Text>
             )
@@ -237,27 +240,26 @@ export function ProfilerWasteView({
   const unmeasured = waste.unmeasuredFindings.filter(matchesFilter);
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       <SectionCard
         title="Waste summary"
-        trailing={<BadgeTag text={`Rules ${waste.ruleVersion}`} theme={theme} />}
+        trailing={<BadgeTag text={`${waste.totalFindings} finding${waste.totalFindings === 1 ? "" : "s"}`} theme={theme} />}
         theme={theme}
       >
-        <View style={{ flexDirection: compact ? "column" : "row", justifyContent: "space-between", gap: 6 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Deduplicated affected volume</Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
-            {waste.headlineUnionTokens > 0 ? `${formatTokenCount(waste.headlineUnionTokens, true)} tokens` : "0 tokens"}
-          </Text>
-        </View>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          {waste.totalFindings} finding{waste.totalFindings === 1 ? "" : "s"} · Headline deduplicates overlapping span IDs across rules; never multiplies by assumed future calls.
-        </Text>
+        <MetricRow
+          label="Deduplicated affected volume"
+          value={waste.headlineUnionTokens > 0 ? `${formatTokenCount(waste.headlineUnionTokens, true)} tokens` : "0 tokens"}
+          note={`Rules ${waste.ruleVersion} · Deduplicates overlapping spans across rules; never multiplies by assumed future calls.`}
+          compact={compact}
+          theme={theme}
+          prominent
+        />
       </SectionCard>
 
       {presentRules.length > 0 || presentTools.length > 0 ? (
         <SectionCard title="Filter findings" theme={theme}>
           {presentRules.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <ActionButton
                 label="All rules"
                 selected={ruleFilter === "all"}
@@ -276,7 +278,7 @@ export function ProfilerWasteView({
             </View>
           ) : null}
           {presentTools.length > 0 ? (
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <ActionButton
                 label="All tools"
                 selected={toolFilter === "all"}
@@ -312,7 +314,7 @@ export function ProfilerWasteView({
 
       {measured.length > 0 ? (
         <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>
+          <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>
             Measured findings ({measured.length})
           </Text>
           {measured.map((finding) => (
@@ -330,7 +332,7 @@ export function ProfilerWasteView({
 
       {unmeasured.length > 0 ? (
         <View style={{ gap: 8 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>
+          <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>
             Unmeasured findings ({unmeasured.length})
           </Text>
           {unmeasured.map((finding) => (

@@ -1,6 +1,5 @@
 import { useAgent, useRpc } from "@getpaseo/plugin/client";
 import type { PluginButtonContentProps, PluginButtonIconProps } from "@getpaseo/plugin/client";
-import { ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -42,9 +41,10 @@ import { ProfilerOverviewView } from "./profiler-overview";
 import { ProfilerWasteView } from "./profiler-waste";
 
 function useContextBreakdown(agentId: string, hostId: string, enabled = true) {
+  const provider = useAgent(agentId, (agent) => agent.provider);
   const read = useRpc(contextBreakdownRpc);
   return useQuery({
-    queryKey: ["token-context", hostId, agentId],
+    queryKey: ["token-context", hostId, agentId, provider],
     queryFn: ({ signal }) => {
       if (signal?.aborted) throw new Error("Cancelled");
       return read({ agentId });
@@ -57,9 +57,10 @@ function useContextBreakdown(agentId: string, hostId: string, enabled = true) {
 }
 
 function useSpeedFallback(agentId: string, hostId: string, enabled: boolean) {
+  const provider = useAgent(agentId, (agent) => agent.provider);
   const read = useRpc(speedRpc);
   return useQuery({
-    queryKey: ["token-speed", hostId, agentId],
+    queryKey: ["token-speed", hostId, agentId, provider],
     queryFn: ({ signal }) => {
       if (signal?.aborted) throw new Error("Cancelled");
       return read({ agentId });
@@ -208,8 +209,10 @@ function ProfilerBody({
       ? rawCachedEntry.snapshot
       : null;
 
+  const effectiveCursor = trackedAgent === agentId ? cursor : null;
+
   const profileQuery = useQuery({
-    queryKey: ["token-profiler", host.id, agentId, requestedView, scope, selectedModel, selectedTurnId, cursor],
+    queryKey: ["token-profiler", host.id, agentId, providerSelection, requestedView, scope, selectedModel, selectedTurnId, effectiveCursor],
     queryFn: async ({ signal }) => {
       if (signal?.aborted) throw new Error("Cancelled");
       const requestKey = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
@@ -220,7 +223,7 @@ function ProfilerBody({
           agentId, requestKey, view: requestedView, scope,
           model: selectedModel ?? undefined,
           turnId: selectedTurnId ?? undefined,
-          cursor: cursor ?? undefined,
+          cursor: effectiveCursor ?? undefined,
           pageSize: PROFILE_DEFAULT_PAGE_SIZE,
         });
         if (signal?.aborted) throw new Error("Cancelled");
@@ -335,7 +338,7 @@ function ProfilerBody({
 
   // Refresh on turn completion while popover stays open, clearing prior segment span cache.
   useEffect(() => {
-    if (!turnSignal) return;
+    if (!turnSignal || trackedAgent !== agentId) return;
     if (prevTurnSignal !== null && prevTurnSignal !== turnSignal && !turnSignal.startsWith("running:")) {
       setKnownSpans(EMPTY_SPANS_CACHE);
       setCursor(null);
@@ -515,44 +518,43 @@ function ProfilerBody({
   const isStale = Boolean(snapshot?.overview.window.stale || nativeRefreshFailed);
 
   const displayModel = snapshot?.overview.model ?? (typeof modelSelection === "string" ? modelSelection : null);
-  const displaySource = snapshot
-    ? snapshot.capabilities.nativeUsage.source ?? snapshot.capabilities.timeline.source ?? "timeline"
-    : "timeline";
-  const displayCoverage = snapshot ? coverageText(snapshot.coverage.status) : "Unavailable";
+  const displayCoverage = snapshot ? coverageText(snapshot.coverage.status) : null;
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       {/* Header */}
       <View style={{ gap: 4 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>Context</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "700", fontSize: 18 }}>
+            Context & Profiler
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {isStale ? <BadgeTag text="Stale" tone="warning" theme={theme} /> : null}
-            {snapshot ? (
+            {displayCoverage ? (
               <BadgeTag
                 text={displayCoverage}
-                tone={snapshot.coverage.status === "complete" ? "success" : snapshot.coverage.status === "partial" ? "warning" : "neutral"}
+                tone={snapshot!.coverage.status === "complete" ? "success" : snapshot!.coverage.status === "partial" ? "warning" : "neutral"}
                 theme={theme}
               />
+            ) : isPending ? (
+              <BadgeTag text="Loading…" theme={theme} />
             ) : null}
           </View>
         </View>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
           This chat · {host.label}
           {displayModel ? ` · ${displayModel}` : ""}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          Scope: {scope === "current_segment" ? "Current segment" : "Scanned history"} · Source: {displaySource} · Coverage: {displayCoverage}
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          Scope: {scope === "current_segment" ? "Current segment" : "Scanned history"}
         </Text>
       </View>
 
-      {/* Scrollable view selector under header */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
+      {/* Wrapping view selector under header — all 5 subviews visible without sideways scrolling */}
+      <View
         accessibilityRole="tablist"
         accessibilityLabel="Profiler views"
-        contentContainerStyle={{ gap: 6 }}
+        style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
       >
         {VIEW_TABS.map((tab) => {
           const selected = activeView === tab.id;
@@ -566,7 +568,9 @@ function ProfilerBody({
               onPress={() => handleSelectView(tab.id)}
               style={{
                 minHeight: 44,
-                paddingHorizontal: 10,
+                flexGrow: 1,
+                paddingHorizontal: 7,
+                paddingVertical: 8,
                 borderRadius: 6,
                 borderWidth: 1,
                 borderColor: selected ? theme.colors.accent : theme.colors.border,
@@ -578,7 +582,7 @@ function ProfilerBody({
               <Text
                 style={{
                   color: selected ? theme.colors.accentForeground : theme.colors.foreground,
-                  fontSize: 12,
+                  fontSize: 14,
                   fontWeight: "600",
                 }}
               >
@@ -587,15 +591,35 @@ function ProfilerBody({
             </Pressable>
           );
         })}
-      </ScrollView>
+      </View>
 
       <DiagnosticBanners snapshot={snapshot} isPending={isPending} isError={isError} errorMessage={errorMessage} theme={theme} />
+      {nativeRefreshFailed && effectiveCursor ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Reset pagination to first page"
+          onPress={handleRefresh}
+          style={{
+            minHeight: 44,
+            paddingHorizontal: 12,
+            borderRadius: 6,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
+            backgroundColor: theme.colors.surface2,
+            justifyContent: "center",
+            alignItems: "center",
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
+            Reset pagination
+          </Text>
+        </Pressable>
+      ) : null}
 
       {activeView === "overview" && snapshot ? (
         <ProfilerOverviewView
           snapshot={snapshot}
           compact={layout.compact}
-          onSelectView={handleSelectView}
           onInspectFinding={handleInspectFinding}
           theme={theme}
         />
@@ -687,13 +711,15 @@ function ProfilerBody({
           onPress={handleRefresh}
           style={{
             minHeight: 44,
-            paddingHorizontal: 10,
+            paddingHorizontal: 12,
             justifyContent: "center",
             borderRadius: 6,
+            borderWidth: 1,
+            borderColor: theme.colors.border,
             backgroundColor: theme.colors.surface2,
           }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
             {isFetching ? "Refreshing…" : "Refresh"}
           </Text>
         </Pressable>
@@ -710,9 +736,10 @@ export function ContextPopover({
   ...context
 }: PluginButtonContentProps & { embedded?: boolean }) {
   const agentId = context.context === "agent" ? context.agentId : "";
+  const provider = useAgent(agentId, (agent) => agent.provider);
   return (
     <PopoverContainer compact={layout.compact} embedded={embedded}>
-      <ProfilerBody key={agentId} agentId={agentId} theme={theme} layout={layout} host={host} />
+      <ProfilerBody key={`${host.id}:${agentId}:${provider}`} agentId={agentId} theme={theme} layout={layout} host={host} />
     </PopoverContainer>
   );
 }

@@ -14,11 +14,13 @@ export function PopoverContainer({
   compact,
   embedded = false,
   header,
+  scrollKey,
   children,
 }: {
   compact: boolean;
   embedded?: boolean;
   header?: ReactNode;
+  scrollKey?: string;
   children: ReactNode;
 }) {
   if (embedded) {
@@ -36,6 +38,7 @@ export function PopoverContainer({
     >
       {header}
       <ScrollView
+        key={scrollKey}
         style={{ flexGrow: 1, flexShrink: 1, minHeight: 0 }}
         contentContainerStyle={{ padding: POPOVER_PADDING, gap: POPOVER_GAP }}
         keyboardShouldPersistTaps="handled"

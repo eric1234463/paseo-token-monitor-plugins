@@ -53,41 +53,82 @@ function loadClientModule(relativePath, overrides = {}) {
   return load(resolve(__dirname, "..", relativePath));
 }
 
-test("compact usage label preserves STOP and does not warn from stale quota data", () => {
-  let usedPct = 20;
+test("speed and cache TTL queries isolate provider switches with identical agent and timestamp", () => {
+  let provider = "claude";
+  const keys = [];
+  const { UsageIcon, CacheIcon } = loadClientModule("client/usage.tsx", {
+    "@getpaseo/plugin/client": { useAgent: (_, select) => select({ provider }), useRpc: () => () => ({}) },
+    "@tanstack/react-query": { useQuery: ({ queryKey }) => { keys.push([...queryKey]); return {}; } },
+  });
+  const props = {
+    context: "agent", agentId: "same", host: { id: "host" }, layout: { compact: false }, onLabel() {},
+    cacheStore: { getSnapshot: () => ({ ratio: 42, updatedAtMs: 1000 }) },
+  };
+  for (provider of ["claude", "codex"]) {
+    UsageIcon(props);
+    CacheIcon(props);
+  }
+  assert.notDeepEqual(keys[0], keys[2]);
+  assert.notDeepEqual(keys[1], keys[3]);
+});
+
+test("UsageIcon uses static Usage label without compact speed polling and polls speed on desktop", () => {
+  const seenQueries = [];
+  let isPending = false;
   let isError = false;
+  let tokensPerSecond = 32.4;
   let label;
   let compact;
   const exports = loadClientModule("client/usage.tsx", {
     "@tanstack/react-query": {
-      useQuery: () => ({ isError, data: { providers: [{ providerId: "codex", status: "available", windows: [{ id: "session", usedPct }] }] } }),
+      useQuery: (opts) => {
+        seenQueries.push({ key: opts.queryKey[0], enabled: opts.enabled, refetchInterval: opts.refetchInterval });
+        return { isPending, isError, data: { tokensPerSecond } };
+      },
     },
   });
-  const props = { context: "agent", agentId: "agent", host: { id: "host" }, layout: { compact: true },
-    section: "limits", onLabel: (value) => { label = value; }, onCompact: (value) => { compact = value; } };
+  const props = {
+    context: "agent",
+    agentId: "agent",
+    host: { id: "host" },
+    layout: { compact: true },
+    onLabel: (value) => { label = value; },
+    onCompact: (value) => { compact = value; },
+  };
   exports.UsageIcon(props);
   assert.equal(label, "Usage");
   assert.equal(compact, true);
-  usedPct = 92;
-  assert.equal(exports.UsageIcon(props).props.style.backgroundColor, "#ef4444");
-  assert.equal(label, "STOP");
-  isError = true;
-  exports.UsageIcon(props);
-  assert.equal(label, "Usage");
-  isError = false;
+  assert.equal(seenQueries.length, 1);
+  assert.equal(seenQueries[0].key, "token-speed");
+  assert.equal(seenQueries[0].enabled, false);
+  assert.equal(seenQueries[0].refetchInterval, false);
+
+  seenQueries.length = 0;
   exports.UsageIcon({ ...props, layout: { compact: false } });
-  assert.equal(label, "STOP 5h 8% · W —");
+  assert.equal(label, "32.4tok/s");
   assert.equal(compact, false);
+  assert.equal(seenQueries[0].enabled, true);
+  assert.equal(seenQueries[0].refetchInterval, 5_000);
+
+  isPending = true;
+  exports.UsageIcon({ ...props, layout: { compact: false } });
+  assert.equal(label, "Speed…");
+
+  isPending = false;
+  isError = true;
+  exports.UsageIcon({ ...props, layout: { compact: false } });
+  assert.equal(label, "—tok/s");
 });
 
-test("compact composer keeps one usage trigger and restores all four on desktop", async () => {
+test("compact composer keeps one usage trigger and restores all three on desktop", async () => {
   const component = () => null;
+  const timestamps = [];
   const mocks = {
-    "./client/usage": { UsageIcon: component, UsagePopover: component },
+    "./client/usage": { UsageIcon: component, UsagePopover: component, CacheIcon: component, CachePopover: component },
     "./client/context": { ContextIcon: component, ContextPopover: component },
     "./client/mobile-usage": { MobileUsagePopover: () => null },
     "./shared/usage": { providerId: () => "codex" },
-    "./client/cache": { createCacheStore: () => ({ update() {} }) },
+    "./client/cache": { createCacheStore: () => ({ update(agent, at) { timestamps.push(at); } }) },
     "./client/history": { TokenHistory: component },
   };
   const output = ts.transpileModule(readFileSync(resolve(__dirname, "../index.client.tsx"), "utf8"), {
@@ -103,8 +144,8 @@ test("compact composer keeps one usage trigger and restores all four on desktop"
   const release = () => {};
   const cleanup = exports.default({
     addSurface() {}, addSidebarItem() {},
-    addComposerPill({ button }) {
-      const entry = { ...button, removed: false };
+    addComposerPill({ id, button }) {
+      const entry = { id, ...button, removed: false };
       pills.push(entry);
       return { update: (patch) => Object.assign(entry, patch), remove: () => { entry.removed = true; } };
     },
@@ -113,8 +154,10 @@ test("compact composer keeps one usage trigger and restores all four on desktop"
     },
   });
   await Promise.resolve();
-  observer.snapshot({ entries: [{ agent: { id: "agent", workspaceId: "workspace", provider: "codex" } }] });
-  assert.equal(pills.length, 4);
+  const agent = { id: "agent", workspaceId: "workspace", provider: "codex", updatedAt: "2026-01-01T00:00:00Z" };
+  const snapshot = () => observer.snapshot({ entries: [{ agent }] });
+  snapshot();
+  assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache", "usage-context"]);
   const icon = pills[0].icon({ layout: { compact: true } });
   assert.equal(typeof icon.props.onCompact, "function");
   icon.props.onCompact(true);
@@ -123,7 +166,14 @@ test("compact composer keeps one usage trigger and restores all four on desktop"
   assert.equal(Content({ layout: { compact: true } }).type, mocks["./client/mobile-usage"].MobileUsagePopover);
   assert.equal(Content({ layout: { compact: false } }).type, mocks["./client/usage"].UsagePopover);
   icon.props.onCompact(false);
-  assert.equal(pills.filter((pill) => pill.visible !== false).length, 4);
+  assert.equal(pills.filter((pill) => pill.visible !== false).length, 3);
+  // Reconnection must not restart cache expiry or discard layout state.
+  snapshot();
+  assert.equal(pills.length, 3);
+  assert.equal(timestamps[0], Date.parse(agent.updatedAt));
+  assert.ok(pills.every(pill => !pill.removed));
+  observer.snapshot({ entries: [] });
+  assert.ok(pills.every(pill => pill.removed));
   await cleanup();
   assert.ok(pills.every((pill) => pill.removed));
 });
@@ -196,7 +246,7 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
   const baseProps = makePopoverProps(false);
 
   const cases = [
-    { element: UsagePopover({ ...baseProps, section: "limits" }), expectedEmbedded: false },
+    { element: UsagePopover(baseProps), expectedEmbedded: false },
     { element: CachePopover({ ...baseProps, cacheStore }), expectedEmbedded: false },
     { element: ContextPopover(baseProps), expectedEmbedded: false },
   ];
@@ -210,14 +260,28 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
     assert.deepEqual(plain(scroll.props.contentContainerStyle), { padding: 12, gap: 12 });
   }
 
-  assert.equal(UsagePopover({ ...baseProps, section: "tokens", embedded: true }).props.embedded, true);
+  assert.equal(UsagePopover({ ...baseProps, embedded: true }).props.embedded, true);
   assert.equal(CachePopover({ ...baseProps, cacheStore, embedded: true }).props.embedded, true);
   assert.equal(ContextPopover({ ...baseProps, embedded: true }).props.embedded, true);
 });
 
-test("MobileUsagePopover pins tab header and embeds section popovers without double scroll or padding", () => {
+test("MobileUsagePopover pins tab header and embeds Speed, Cache, and Context popovers without double scroll or padding", () => {
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
-  for (const activeSection of ["Limits", "Speed", "Cache", "Context"]) {
+  let initialSection;
+  const { MobileUsagePopover: DefaultMobile } = loadClientModule("client/mobile-usage.tsx", {
+    react: {
+      useEffect: (effect) => effect(),
+      useState: (init) => {
+        initialSection = typeof init === "function" ? init() : init;
+        return [initialSection, () => {}];
+      },
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    },
+  });
+  DefaultMobile({ ...makePopoverProps(true), cacheStore });
+  assert.equal(initialSection, "Speed");
+
+  for (const activeSection of ["Speed", "Cache", "Context"]) {
     const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
       react: {
         useEffect: (effect) => effect(),
@@ -232,6 +296,8 @@ test("MobileUsagePopover pins tab header and embeds section popovers without dou
     assert.equal(element.props.header.props.style.paddingHorizontal, 12);
     assert.equal(element.props.header.props.style.paddingTop, 4);
     assert.equal(element.props.header.props.style.paddingBottom, 12);
+    const tabs = findElements(element.props.header, (n) => n.type === "Pressable" && n.props?.accessibilityRole === "tab");
+    assert.deepEqual(tabs.map((t) => t.props.accessibilityLabel), ["Speed", "Cache", "Context"]);
 
     const outer = element.type(element.props);
     const scroll = outer.props.children[1];
@@ -389,4 +455,72 @@ test("ContextPopover separates metadata from content, works without commands(), 
   assert.match(unmeasuredText, /Unavailable · 2 reads \(no returned text\)/);
   assert.match(unmeasuredText, /Content unavailable/);
   assert.doesNotMatch(unmeasuredText, /~0/);
+});
+
+function findElements(node, predicate, out = []) {
+  if (!node || typeof node !== "object") return out;
+  if (Array.isArray(node)) {
+    for (const item of node) findElements(item, predicate, out);
+    return out;
+  }
+  if (typeof node.type === "function") {
+    return findElements(node.type(node.props), predicate, out);
+  }
+  if (predicate(node)) out.push(node);
+  if (node.props && node.props.children !== undefined) {
+    findElements(node.props.children, predicate, out);
+  }
+  return out;
+}
+
+test("UsagePopover polls speed, renders loading/error/metrics states, and refreshes speed", () => {
+  const seenQueries = [];
+  let speedRefetches = 0;
+  let speedPending = true;
+  let speedError = false;
+
+  const { UsagePopover } = loadClientModule("client/usage.tsx", {
+    "@tanstack/react-query": {
+      useQuery: (opts) => {
+        seenQueries.push({ key: opts.queryKey[0], enabled: opts.enabled, refetchInterval: opts.refetchInterval });
+        return {
+          isPending: speedPending,
+          isFetching: false,
+          isError: speedError,
+          refetch: async () => { speedRefetches++; },
+          data: { status: "available", tokensPerSecond: 32.4, ttftMs: 850, outputTokens: 120, elapsedMs: 3700, completedAt: "2026-12-16T10:00:00.000Z" },
+        };
+      },
+    },
+  });
+
+  // 1. Loading state & popover speed polling enabled (no account quota query).
+  const loadingTree = UsagePopover(makePopoverProps(false));
+  assert.equal(seenQueries.length, 1);
+  assert.equal(seenQueries[0].key, "token-speed");
+  assert.equal(seenQueries[0].enabled, true);
+  assert.equal(seenQueries[0].refetchInterval, 5_000);
+  assert.match(collectText(loadingTree).join("\n"), /Loading turn speed…/);
+
+  // 2. Refresh button has >= 44px touch target and refetches speed.
+  const buttons = findElements(loadingTree, (n) => n.type === "Pressable" && n.props?.accessibilityRole === "button");
+  assert.equal(buttons.length, 1);
+  assert.ok(buttons[0].props.style.minHeight >= 44);
+  buttons[0].props.onPress();
+  assert.equal(speedRefetches, 1);
+
+  // 3. Available state shows heading, throughput, TTFT, and completed turn summary.
+  speedPending = false;
+  const readyText = collectText(UsagePopover(makePopoverProps(false))).join("\n");
+  assert.match(readyText, /Codex speed/);
+  assert.match(readyText, /32\.4 tok\/s/);
+  assert.match(readyText, /850ms/);
+  assert.match(readyText, /120 output tokens/);
+
+  // 4. Error state renders alert without stale speed numbers.
+  speedError = true;
+  const errTree = UsagePopover(makePopoverProps(false));
+  const errText = collectText(errTree).join("\n");
+  assert.match(errText, /Could not refresh turn speed/);
+  assert.ok(!errText.includes("32.4 tok/s"));
 });

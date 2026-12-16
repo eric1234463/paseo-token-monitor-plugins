@@ -1,9 +1,7 @@
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatHktTimestamp } from "../shared/profiler";
-import type {
-  ConsumptionSummary,
-  ProfileSnapshot,
-} from "../shared/profiler";
+import type { ProfileSnapshot } from "../shared/profiler";
 
 type ClientAccountingTotals = NonNullable<ProfileSnapshot["consumption"]>["sessionTotals"];
 type ClientTurnConsumption = NonNullable<ProfileSnapshot["consumption"]>["byTurn"][number];
@@ -28,20 +26,20 @@ function reasoningDisplay(totals: ClientAccountingTotals): {
   const r = totals.reasoning.value;
   const o = totals.output.value;
   if (r === null) {
-    return { label: "Reasoning (R)", value: formatMetricValue(totals.reasoning), note: totals.reasoning.reason };
+    return { label: "Reasoning", value: formatMetricValue(totals.reasoning), note: totals.reasoning.reason };
   }
   if (totals.reasoningIncludedInOutput === true && o !== null && r <= o) {
     const nonReasoning = totals.nonReasoningOutput.value ?? (o - r);
     return {
-      label: "Reasoning (R of O)",
-      value: `${formatTokenCount(r)} of O`,
-      note: `Non-reasoning output (O − R): ${formatTokenCount(nonReasoning)}`,
+      label: "Reasoning (within output)",
+      value: `${formatTokenCount(r)} of ${formatTokenCount(o)}`,
+      note: `Non-reasoning output: ${formatTokenCount(nonReasoning)}`,
     };
   }
   return {
-    label: "Reasoning (R)",
+    label: "Reasoning",
     value: formatTokenCount(r),
-    note: "Unknown overlap with output — shown separately (never stacked above O).",
+    note: "Overlap with output unknown — shown separately (never stacked above output).",
   };
 }
 
@@ -64,7 +62,7 @@ function AccountingCard({
     <SectionCard
       title={title}
       trailing={
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
           {provisional ? <BadgeTag text="Provisional" tone="warning" theme={theme} /> : null}
           {totals.isPartialSubtotal ? (
             <BadgeTag
@@ -85,27 +83,34 @@ function AccountingCard({
           theme={theme}
         />
       ) : null}
-      <MetricRow label="Total input (I = N + C)" value={formatMetricValue(totals.input)} compact={compact} theme={theme} />
-      <MetricRow label="Non-read input (N)" value={formatMetricValue(totals.nonReadInput)} compact={compact} theme={theme} />
-      <MetricRow label="Cache read (C)" value={formatMetricValue(totals.cacheRead)} compact={compact} theme={theme} />
+      <MetricRow
+        label="Combined (input + output)"
+        value={formatMetricValue(totals.totalInputPlusOutput)}
+        compact={compact}
+        theme={theme}
+        prominent
+      />
+      <MetricRow
+        label="Total input"
+        value={formatMetricValue(totals.input)}
+        note={`Fresh input: ${formatMetricValue(totals.nonReadInput)} · Cached read: ${formatMetricValue(totals.cacheRead)}`}
+        compact={compact}
+        theme={theme}
+        prominent
+      />
+      <MetricRow label="Output" value={formatMetricValue(totals.output)} compact={compact} theme={theme} prominent />
       {wVal !== null ? (
         <MetricRow
-          label="Cache write (W)"
+          label="Cache writes"
           value={formatTokenCount(wVal, totals.cacheWrite.quality === "estimated")}
-          note={totals.cacheWrite.reason ?? "Displayed separately; never double-added to I + O."}
+          note={totals.cacheWrite.reason ?? "Shown separately; never added twice to total."}
           compact={compact}
           theme={theme}
         />
       ) : null}
-      <MetricRow label="Output (O)" value={formatMetricValue(totals.output)} compact={compact} theme={theme} />
-      <MetricRow label={rInfo.label} value={rInfo.value} note={rInfo.note} compact={compact} theme={theme} />
-      <MetricRow
-        label="Combined (I + O)"
-        value={formatMetricValue(totals.totalInputPlusOutput)}
-        note="Never adds C or R on top of I + O."
-        compact={compact}
-        theme={theme}
-      />
+      {totals.reasoning.value !== null || totals.reasoning.reason ? (
+        <MetricRow label={rInfo.label} value={rInfo.value} note={rInfo.note} compact={compact} theme={theme} />
+      ) : null}
       {totals.totalCostUsd.value !== null ? (
         <MetricRow
           label="Reported cost"
@@ -149,7 +154,7 @@ function TurnBarRow({
     turn.totals.reasoning.value <= oVal;
   const rInsidePct = reasoningWithinO ? (turn.totals.reasoning.value! / oVal!) * 100 : 0;
 
-  const summaryA11y = `${turn.label}: N ${formatMetricValue(turn.totals.nonReadInput)}, C ${formatMetricValue(turn.totals.cacheRead)}, O ${formatMetricValue(turn.totals.output)}, ${rInfo.label} ${rInfo.value}`;
+  const summaryA11y = `${turn.label}: Fresh input ${formatMetricValue(turn.totals.nonReadInput)}, Cached read ${formatMetricValue(turn.totals.cacheRead)}, Output ${formatMetricValue(turn.totals.output)}, ${rInfo.label} ${rInfo.value}`;
 
   return (
     <Pressable
@@ -158,55 +163,59 @@ function TurnBarRow({
       accessibilityState={{ selected }}
       onPress={onSelect}
       style={{
-        padding: 8,
-        borderRadius: 6,
+        minHeight: 44,
+        padding: 10,
+        borderRadius: 8,
         borderWidth: 1,
         borderColor: selected ? theme.colors.accent : theme.colors.border,
         backgroundColor: theme.colors.surface2,
-        gap: 6,
+        gap: 8,
       }}
     >
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
           {turn.label}
           {turn.inferred ? " (inferred)" : ""}
         </Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
-          N {formatMetricValue(turn.totals.nonReadInput)} · C {formatMetricValue(turn.totals.cacheRead)} · O {formatMetricValue(turn.totals.output)}
+        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+          In {formatMetricValue(turn.totals.input)} · Out {formatMetricValue(turn.totals.output)}
         </Text>
       </View>
 
-      {/* Stacked N + C input bar */}
-      <View style={{ gap: 2 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>Input (N + C)</Text>
-        <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface1, overflow: "hidden" }}>
+      {/* Stacked Fresh + Cached input bar */}
+      <View style={{ gap: 4 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          Input: Fresh {formatMetricValue(turn.totals.nonReadInput)} + Cached {formatMetricValue(turn.totals.cacheRead)}
+        </Text>
+        <View style={{ height: 8, borderRadius: 4, backgroundColor: theme.colors.surface1, overflow: "hidden" }}>
           {iKnown && inputWidthPct > 0 ? (
-            <View style={{ height: 6, width: `${inputWidthPct}%`, flexDirection: "row" }}>
-              {nSharePct > 0 ? <View style={{ height: 6, width: `${nSharePct}%`, backgroundColor: theme.colors.accent }} /> : null}
-              {cSharePct > 0 ? <View style={{ height: 6, width: `${cSharePct}%`, backgroundColor: themeSuccessColor(theme) }} /> : null}
+            <View style={{ height: 8, width: `${inputWidthPct}%`, flexDirection: "row" }}>
+              {nSharePct > 0 ? <View style={{ height: 8, width: `${nSharePct}%`, backgroundColor: theme.colors.accent }} /> : null}
+              {cSharePct > 0 ? <View style={{ height: 8, width: `${cSharePct}%`, backgroundColor: themeSuccessColor(theme) }} /> : null}
             </View>
           ) : null}
         </View>
       </View>
 
-      {/* Separate O output bar — NEVER stacks R above O */}
-      <View style={{ gap: 2 }}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 10 }}>
-          Output (O){reasoningWithinO ? " · R shown inside O" : ""}
+      {/* Separate Output bar — NEVER stacks Reasoning above Output */}
+      <View style={{ gap: 4 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          Output: {formatMetricValue(turn.totals.output)}
+          {reasoningWithinO ? ` (includes ${formatTokenCount(turn.totals.reasoning.value)} reasoning)` : ""}
         </Text>
-        <View style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface1, overflow: "hidden" }}>
+        <View style={{ height: 8, borderRadius: 4, backgroundColor: theme.colors.surface1, overflow: "hidden" }}>
           {oVal !== null && outputWidthPct > 0 ? (
-            <View style={{ height: 6, width: `${outputWidthPct}%`, backgroundColor: theme.colors.statusWarning, flexDirection: "row" }}>
+            <View style={{ height: 8, width: `${outputWidthPct}%`, backgroundColor: theme.colors.statusWarning, flexDirection: "row" }}>
               {reasoningWithinO && rInsidePct > 0 ? (
-                <View style={{ height: 6, width: `${rInsidePct}%`, backgroundColor: theme.colors.statusDanger }} />
+                <View style={{ height: 8, width: `${rInsidePct}%`, backgroundColor: theme.colors.statusDanger }} />
               ) : null}
             </View>
           ) : null}
         </View>
       </View>
 
-      {turn.totals.reasoning.value !== null ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+      {turn.totals.reasoning.value !== null && !reasoningWithinO ? (
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {rInfo.label}: {rInfo.value}
         </Text>
       ) : null}
@@ -237,6 +246,9 @@ export function ProfilerConsumptionView({
   compact: boolean;
   theme: ProfilerTheme;
 }) {
+  const [rawShowDetails, setShowDetails] = useState(false);
+  const showDetails = Boolean(rawShowDetails);
+
   const consumption = snapshot?.consumption;
   if (!consumption) {
     return (
@@ -271,39 +283,21 @@ export function ProfilerConsumptionView({
   );
 
   return (
-    <View style={{ gap: 10 }}>
-      <SectionCard
-        title="Source accounting"
-        trailing={
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
-            <BadgeTag
-              text={consumption.verified ? "Verified" : consumption.provisional ? "Provisional" : coverageText(consumption.sourceStatus === "available" ? "complete" : consumption.sourceStatus === "partial" ? "partial" : "unavailable")}
-              tone={consumption.provisional ? "warning" : consumption.verified ? "success" : "neutral"}
-              theme={theme}
-            />
-          </View>
-        }
-        theme={theme}
-      >
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Status: {consumption.sourceStatus} · {consumption.unitCount} source unit{consumption.unitCount === 1 ? "" : "s"}
-          {consumption.parserVersion ? ` · parser ${consumption.parserVersion}` : ""}
-        </Text>
-        {consumption.warnings.map((w, idx) => (
-          <StateBanner
-            key={`${w.code}-${idx}`}
-            tone={w.severity === "error" ? "danger" : w.severity === "warning" ? "warning" : "info"}
-            title={w.code}
-            detail={w.message}
-            theme={theme}
-          />
-        ))}
-      </SectionCard>
+    <View style={{ gap: 8 }}>
+      {consumption.warnings.map((w, idx) => (
+        <StateBanner
+          key={`${w.code}-${idx}`}
+          tone={w.severity === "error" ? "danger" : w.severity === "warning" ? "warning" : "info"}
+          title={w.code}
+          detail={w.message}
+          theme={theme}
+        />
+      ))}
 
       {consumption.byModel.length > 0 || selectedModel !== null ? (
-        <View style={{ gap: 6 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>Filter by model</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 14 }}>Filter by model</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             <ActionButton
               label="All models"
               selected={selectedModel === null}
@@ -342,15 +336,15 @@ export function ProfilerConsumptionView({
       ) : null}
 
       <SectionCard title="Per-turn breakdown" theme={theme}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          Stacked N + C input bar with separate O output bar. Reasoning (R) is never stacked above O.
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          Fresh + cached input compared with output. Reasoning is never stacked above output.
         </Text>
         {activeTurns.length === 0 ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             No completed turn records available for this selection.
           </Text>
         ) : (
-          <View style={{ gap: 6 }}>
+          <View style={{ gap: 8 }}>
             {activeTurns.map((turn, idx) => (
               <TurnBarRow
                 key={turn.turnId ?? `turn-${idx}`}
@@ -400,44 +394,71 @@ export function ProfilerConsumptionView({
             theme={theme}
           />
           <MetricRow
-            label="Turn output (O)"
+            label="Turn output"
             value={formatMetricValue(selectedTurn.totals.output)}
             compact={compact}
             theme={theme}
+            prominent
           />
         </SectionCard>
       ) : null}
 
-      <SectionCard title="Visible output estimates" theme={theme}>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-          Separate visible text estimate (~4 chars/token). Never an invented split of native output.
+      <SectionCard
+        title="Accounting & output details"
+        trailing={
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <BadgeTag
+              text={consumption.verified ? "Verified" : consumption.provisional ? "Provisional" : coverageText(consumption.sourceStatus === "available" ? "complete" : consumption.sourceStatus === "partial" ? "partial" : "unavailable")}
+              tone={consumption.provisional ? "warning" : consumption.verified ? "success" : "neutral"}
+              theme={theme}
+            />
+            <ActionButton
+              label={showDetails ? "Hide details" : "Details"}
+              accessibilityLabel={showDetails ? "Hide accounting details" : "Show accounting details"}
+              onPress={() => setShowDetails((prev) => !prev)}
+              theme={theme}
+            />
+          </View>
+        }
+        theme={theme}
+      >
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          {consumption.unitCount} source unit{consumption.unitCount === 1 ? "" : "s"} · {consumption.sourceStatus}
+          {consumption.parserVersion ? ` · parser ${consumption.parserVersion}` : ""}
         </Text>
-        {snapshot?.capabilities.timeline.status === "unavailable" || snapshot?.capabilities.timeline.status === "denied" ? (
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            Unavailable ({snapshot.capabilities.timeline.reason ?? "timeline unavailable"}).
-          </Text>
-        ) : (
-          <>
-            <MetricRow
-              label="Generated tool arguments"
-              value={formatTokenCount(consumption.visibleOutputEstimate.toolArgumentsTokens, true)}
-              compact={compact}
-              theme={theme}
-            />
-            <MetricRow
-              label="Assistant replies"
-              value={formatTokenCount(consumption.visibleOutputEstimate.assistantRepliesTokens, true)}
-              compact={compact}
-              theme={theme}
-            />
-            <MetricRow
-              label="Visible reasoning"
-              value={formatTokenCount(consumption.visibleOutputEstimate.reasoningTokens, true)}
-              compact={compact}
-              theme={theme}
-            />
-          </>
-        )}
+        {showDetails ? (
+          <View style={{ gap: 8, paddingTop: 4 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              Visible output estimate (~4 chars/token; never an invented split of native output).
+            </Text>
+            {snapshot?.capabilities.timeline.status === "unavailable" || snapshot?.capabilities.timeline.status === "denied" ? (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                Unavailable ({snapshot.capabilities.timeline.reason ?? "timeline unavailable"}).
+              </Text>
+            ) : (
+              <>
+                <MetricRow
+                  label="Generated tool arguments"
+                  value={formatTokenCount(consumption.visibleOutputEstimate.toolArgumentsTokens, true)}
+                  compact={compact}
+                  theme={theme}
+                />
+                <MetricRow
+                  label="Assistant replies"
+                  value={formatTokenCount(consumption.visibleOutputEstimate.assistantRepliesTokens, true)}
+                  compact={compact}
+                  theme={theme}
+                />
+                <MetricRow
+                  label="Visible reasoning"
+                  value={formatTokenCount(consumption.visibleOutputEstimate.reasoningTokens, true)}
+                  compact={compact}
+                  theme={theme}
+                />
+              </>
+            )}
+          </View>
+        ) : null}
       </SectionCard>
     </View>
   );

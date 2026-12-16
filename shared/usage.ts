@@ -1,64 +1,9 @@
-import type { PaseoAgent, PaseoProviderUsageResult } from "@getpaseo/client";
+import type { PaseoAgent } from "@getpaseo/client";
 import { providerSpec } from "./providers";
 import type { SupportedProvider } from "./providers";
 
-export type Usage = PaseoProviderUsageResult["providers"][number];
-export type UsageWindow = Usage["windows"][number];
-
 export type { SupportedProvider } from "./providers";
 export { providerId } from "./providers";
-
-export function quotaWindows(usage: Usage | null | undefined) {
-  return {
-    fiveHour: usage?.windows.find(({ id }) => id === "session" || id === "five_hour") ?? null,
-    weekly: usage?.windows.find(({ id }) => id === "weekly" || id === "seven_day") ?? null,
-  };
-}
-
-export function remaining(window: UsageWindow | null): number | null {
-  if (!window) return null;
-  const value = typeof window.remainingPct === "number" && Number.isFinite(window.remainingPct)
-    ? window.remainingPct
-    : typeof window.usedPct === "number" && Number.isFinite(window.usedPct)
-      ? 100 - window.usedPct
-      : null;
-  return value === null ? null : Math.max(0, Math.min(100, value));
-}
-
-export function used(window: UsageWindow | null): number | null {
-  const left = remaining(window);
-  return left === null ? null : 100 - left;
-}
-
-// SHORTCUT: fixed 90%/95% gateway; per-provider thresholds if usage patterns diverge.
-export const GATEWAY_FIVE_HOUR_USED_PCT = 90;
-export const GATEWAY_WEEKLY_USED_PCT = 95;
-// Back-compat alias for the 5-hour threshold.
-export const GATEWAY_USED_PCT = GATEWAY_FIVE_HOUR_USED_PCT;
-
-export function gatewayReasons(usage: Usage | null | undefined): string[] {
-  if (!usage || usage.status !== "available") return [];
-  const { fiveHour, weekly } = quotaWindows(usage);
-  const reasons: string[] = [];
-  const fiveHourUsed = used(fiveHour);
-  if (fiveHourUsed !== null && fiveHourUsed >= GATEWAY_FIVE_HOUR_USED_PCT) reasons.push("5-hour");
-  const weeklyUsed = used(weekly);
-  if (weeklyUsed !== null && weeklyUsed >= GATEWAY_WEEKLY_USED_PCT) reasons.push("Weekly");
-  return reasons;
-}
-
-export function isGatewayTripped(usage: Usage | null | undefined): boolean {
-  return gatewayReasons(usage).length > 0;
-}
-
-export function gatewayPillLabel(usage: Usage | null | undefined): string {
-  const base = pillLabel(usage);
-  return isGatewayTripped(usage) ? `STOP ${base}` : base;
-}
-
-// Hardcoded red for the gateway icon: pill icons don't receive the host theme,
-// so this keeps the STOP state visible in light and dark themes alike.
-export const GATEWAY_ALERT_COLOR = "#ef4444";
 
 export function cacheRatio(provider: SupportedProvider | null, usage: PaseoAgent["lastUsage"]): number | null {
   const spec = provider ? providerSpec(provider) : null;
@@ -73,25 +18,17 @@ export function cacheRatio(provider: SupportedProvider | null, usage: PaseoAgent
   return cached / total * 100;
 }
 
-export function pillLabel(usage: Usage | null | undefined): string {
-  if (!usage || usage.status !== "available") return "5h — · W —";
-  const { fiveHour, weekly } = quotaWindows(usage);
-  const percentage = (window: UsageWindow | null) => {
-    const value = remaining(window);
-    return value === null ? "—" : `${Math.round(value)}%`;
-  };
-  return `5h ${percentage(fiveHour)} · W ${percentage(weekly)}`;
-}
-
 export function tokenPillLabel(speed: number | null): string {
-  const rate = speed === null ? "—" : new Intl.NumberFormat("en-US", {
-    notation: "compact", maximumFractionDigits: speed < 100 ? 1 : 0,
-  }).format(speed);
+  const valid = typeof speed === "number" && Number.isFinite(speed) && speed >= 0 ? speed : null;
+  const rate = valid === null ? "—" : new Intl.NumberFormat("en-US", {
+    notation: "compact", maximumFractionDigits: valid < 100 ? 1 : 0,
+  }).format(valid);
   return `${rate}tok/s`;
 }
 
 export function cachePillLabel(remainingMs: number | null): string {
-  return `Cache ${remainingMs === null ? "—" : remainingMs <= 0 ? "Expired" : formatCountdown(remainingMs)}`;
+  if (typeof remainingMs !== "number" || !Number.isFinite(remainingMs)) return "Cache —";
+  return `Cache ${remainingMs <= 0 ? "Expired" : formatCountdown(remainingMs)}`;
 }
 
 const HKT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -120,6 +57,7 @@ export function cacheRemainingMs(updatedAtMs: number | null | undefined, nowMs: 
 }
 
 export function formatCountdown(remainingMs: number): string {
+  if (!Number.isFinite(remainingMs)) return "—";
   const clamped = Math.max(0, Math.floor(remainingMs / 1000));
   return `${Math.floor(clamped / 60)}:${String(clamped % 60).padStart(2, "0")}`;
 }

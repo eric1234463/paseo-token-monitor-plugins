@@ -768,8 +768,14 @@ test("Context view renders 2-level drill-down, instruction evidence, aligned vs 
   assert.match(unalignedText, /Unexplained difference hidden: Incomplete scan/);
 });
 
-test("Consumption view displays I/C/N/O/W/R, keeps R separate when overlap unknown, shows partial/unassigned subtotals and pagination", () => {
-  const { ProfilerConsumptionView } = loadClientModule("client/profiler-consumption.tsx");
+test("Consumption view displays plain-language accounting, keeps R separate when overlap unknown, shows partial/unassigned subtotals, details toggle and pagination", () => {
+  const { ProfilerConsumptionView } = loadClientModule("client/profiler-consumption.tsx", {
+    react: {
+      useEffect: (effect) => effect(),
+      useState: (init) => [init === false ? true : init, () => {}],
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    },
+  });
   const snapshot = makeSampleSnapshot();
   let loadedMore = false;
   const tree = ProfilerConsumptionView({
@@ -785,17 +791,16 @@ test("Consumption view displays I/C/N/O/W/R, keeps R separate when overlap unkno
   });
   const text = collectText(tree).join("\n");
   assert.match(text, /Known subtotal \(3\/4\)/);
-  assert.match(text, /Total input \(I = N \+ C\)/);
-  assert.match(text, /160/);
-  assert.match(text, /Non-read input \(N\)/);
-  assert.match(text, /70/);
-  assert.match(text, /Cache read \(C\)/);
-  assert.match(text, /90/);
-  assert.match(text, /Reasoning \(R of O\)/);
-  assert.match(text, /12 of O/);
-  assert.match(text, /Non-reasoning output \(O − R\): 20/);
-  assert.match(text, /Combined \(I \+ O\)/);
+  assert.match(text, /Combined \(input \+ output\)/);
   assert.match(text, /192/);
+  assert.match(text, /Total input/);
+  assert.match(text, /160/);
+  assert.match(text, /Fresh input: 70 · Cached read: 90/);
+  assert.match(text, /Reasoning \(within output\)/);
+  assert.match(text, /12 of 32/);
+  assert.match(text, /Non-reasoning output: 20/);
+  assert.match(text, /Input: Fresh 40 \+ Cached 60/);
+  assert.match(text, /Output: 20 \(includes 8 reasoning\)/);
   assert.match(text, /Unassigned subtotal/);
   assert.match(text, /Turn details · Turn 1/);
   assert.match(text, /2026-12-16 21:50:00 UTC\+8/);
@@ -807,7 +812,7 @@ test("Consumption view displays I/C/N/O/W/R, keeps R separate when overlap unkno
   loadMoreBtn.props.onPress();
   assert.equal(loadedMore, true);
 
-  // Unknown reasoning overlap must NOT show "of O" or stack above O
+  // Unknown reasoning overlap must NOT show "within output" or stack above output
   const unknownOverlapSnap = makeSampleSnapshot({
     consumption: {
       ...snapshot.consumption,
@@ -831,8 +836,8 @@ test("Consumption view displays I/C/N/O/W/R, keeps R separate when overlap unkno
     })
   ).join("\n");
   assert.match(unknownText, /Provisional/);
-  assert.match(unknownText, /Unknown overlap with output — shown separately \(never stacked above O\)/);
-  assert.doesNotMatch(unknownText, /15 of O/);
+  assert.match(unknownText, /Overlap with output unknown — shown separately \(never stacked above output\)/);
+  assert.doesNotMatch(unknownText, /15 of /);
 });
 
 test("Waste view deduplicates headline union (A08), separates unmeasured findings, filters, and opens local evidence", () => {
@@ -879,11 +884,20 @@ test("Waste view deduplicates headline union (A08), separates unmeasured finding
   assert.match(emptyFilterText, /No matching patterns/);
 });
 
-test("Automation view covers opt-in, clear, unavailable storage, sequence safeguards, and cohort verification (A11)", () => {
+test("Automation view covers two-step destructive confirmations, accessible field labels, unavailable storage, sequence safeguards, and cohort verification (A11)", () => {
+  const pendingConfirmCalls = [];
   const { ProfilerAutomationView } = loadClientModule("client/profiler-automation.tsx", {
     react: {
       useEffect: (effect) => effect(),
-      useState: (init) => [init === null ? "rec-1" : init, () => {}],
+      useState: (init) => {
+        if (init === null) {
+          // First null state is expandedTraceId -> "rec-1"; second null state is pendingConfirm -> null initially
+          const call = pendingConfirmCalls.length;
+          pendingConfirmCalls.push(init);
+          return [call === 0 ? "rec-1" : null, (next) => pendingConfirmCalls.push(next)];
+        }
+        return [typeof init === "function" ? init() : init, () => {}];
+      },
       useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
     },
   });
@@ -907,14 +921,55 @@ test("Automation view covers opt-in, clear, unavailable storage, sequence safegu
   assert.match(text, /120 \/ success/);
   assert.match(text, /90 \/ success/);
   assert.match(text, /25\.0%/);
+  // Accessible field labels for all inputs
+  assert.match(text, /Task class/);
+  assert.match(text, /Workflow version/);
+  assert.match(text, /Outcome & checks/);
+  assert.match(text, /Child agent IDs \(optional\)/);
 
-  // Trigger opt-out and clear buttons
+  // First click on destructive buttons opens confirmation instead of executing immediately
   const optOutBtn = findElements(tree, (el) => el.type === "Pressable" && el.props?.accessibilityLabel === "Opt out & delete saved summaries")[0];
   const clearBtn = findElements(tree, (el) => el.type === "Pressable" && el.props?.accessibilityLabel === "Clear saved analysis")[0];
   optOutBtn.props.onPress();
   clearBtn.props.onPress();
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[0])), ["consent", { agentId: "agent-1", optIn: false }]);
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(calls[1])), ["delete", { agentId: "agent-1", scope: "workspace" }]);
+  assert.equal(calls.length, 0);
+  assert.ok(pendingConfirmCalls.includes("opt_out"));
+  assert.ok(pendingConfirmCalls.includes("clear"));
+
+  // Confirm step executes the destructive action
+  const confirmCases = [
+    ["opt_out", "Confirm opt-out", ["consent", { agentId: "agent-1", optIn: false }]],
+    ["clear", "Confirm clear", ["delete", { agentId: "agent-1", scope: "workspace" }]],
+  ];
+  for (const [confirmMode, btnLabel, expectedCall] of confirmCases) {
+    let nullIdx = 0;
+    const confirmedCalls = [];
+    const { ProfilerAutomationView: ConfirmView } = loadClientModule("client/profiler-automation.tsx", {
+      react: {
+        useEffect: (effect) => effect(),
+        useState: (init) => {
+          if (init === null) {
+            const idx = nullIdx++;
+            return [idx === 1 ? confirmMode : null, () => {}];
+          }
+          return [typeof init === "function" ? init() : init, () => {}];
+        },
+        useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+      },
+    });
+    const cTree = ConfirmView({
+      agentId: "agent-1",
+      snapshot,
+      onSetConsent: async (input) => confirmedCalls.push(["consent", input]),
+      onDeleteData: async (input) => confirmedCalls.push(["delete", input]),
+      compact: false,
+      theme,
+    });
+    const confirmBtn = findElements(cTree, (el) => el.type === "Pressable" && el.props?.accessibilityLabel === btnLabel)[0];
+    assert.ok(confirmBtn);
+    confirmBtn.props.onPress();
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(confirmedCalls[0])), expectedCall);
+  }
 
   // Private storage unavailable disables opt-in / clear / save label + suppressed comparison hides ratio
   const blockedSnap = makeSampleSnapshot({
@@ -1004,10 +1059,11 @@ test("DiagnosticBanners distinguish all required states and ContextPopover ignor
   const renderedText = collectText(rendered).join("\n");
   assert.doesNotMatch(renderedText, /25,000 \/ 100,000/);
 
-  // Compact layout renders horizontal scrollable tablist with 44px touch targets
+  // Compact layout renders wrapping tablist (no sideways hunting) with 44px touch targets and 8px gaps
   const tablists = findElements(rendered, (el) => el.props?.accessibilityRole === "tablist");
   assert.equal(tablists.length, 1);
-  assert.equal(tablists[0].props.horizontal, true);
+  assert.equal(tablists[0].props.style.flexWrap, "wrap");
+  assert.equal(tablists[0].props.style.gap, 8);
   const tabs = findElements(rendered, (el) => el.props?.accessibilityRole === "tab");
   assert.equal(tabs.length, 5);
   assert.ok(tabs.every((t) => t.props.style.minHeight >= 44));
@@ -1078,7 +1134,7 @@ test("MobileUsagePopover preserves Context tab embedding with Profiler views at 
   const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
     react: {
       useEffect: (effect) => effect(),
-      useState: (init) => [init === "Limits" ? "Context" : (typeof init === "function" ? init() : init), () => {}],
+      useState: (init) => [init === "Speed" ? "Context" : (typeof init === "function" ? init() : init), () => {}],
       useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
     },
     "@tanstack/react-query": {
@@ -1324,4 +1380,130 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
   collectText(CancelCheckPopover(makeProps(false, "agent-1")));
   assert.ok(typeof capturedQueryFn === "function");
   await assert.rejects(() => capturedQueryFn({ signal: controller.signal }), /Cancelled/);
+});
+
+test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px touch targets, no duplicate nav, and cursor/agent isolation", () => {
+  const clientFiles = [
+    "client/context.tsx",
+    "client/profiler-adapter.tsx",
+    "client/profiler-components.tsx",
+    "client/profiler-overview.tsx",
+    "client/profiler-context.tsx",
+    "client/profiler-consumption.tsx",
+    "client/profiler-waste.tsx",
+    "client/profiler-automation.tsx",
+  ];
+  for (const rel of clientFiles) {
+    const src = readFileSync(resolve(__dirname, "..", rel), "utf8");
+    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b/, `${rel} must use Paseo theme colors instead of hardcoded hex`);
+  }
+
+  for (const viewId of ["overview", "context", "consumption", "waste", "automation"]) {
+    const snapshot = makeSampleSnapshot({ view: viewId });
+    const { ContextPopover } = loadClientModule("client/context.tsx", {
+      react: {
+        useEffect: (effect) => effect(),
+        useState: (init) => [init === null ? viewId : (typeof init === "function" ? init() : init), () => {}],
+        useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+      },
+      "@tanstack/react-query": {
+        useQuery: (opts) => {
+          if (Array.isArray(opts?.queryKey) && opts.queryKey[0] === "token-profiler") {
+            return { isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: snapshot };
+          }
+          return { isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: undefined };
+        },
+      },
+    });
+    const tree = ContextPopover(makeProps(true, "agent-1"));
+    const texts = findElements(tree, (el) => el.type === "Text");
+    for (const t of texts) {
+      const fs = t.props?.style?.fontSize;
+      if (fs !== undefined) {
+        assert.ok(fs >= 12, `Text fontSize in ${viewId} must be >= 12, got ${fs}`);
+      }
+    }
+    const heading = texts.find((t) => t.props?.accessibilityRole === "header" && t.props?.style?.fontSize === 18);
+    assert.ok(heading, `Main 18px heading missing in ${viewId}`);
+
+    const pressables = findElements(tree, (el) => el.type === "Pressable");
+    for (const p of pressables) {
+      const mh = p.props?.style?.minHeight;
+      assert.ok(mh >= 44, `Pressable minHeight in ${viewId} must be >= 44, got ${mh}`);
+    }
+
+    if (viewId === "overview") {
+      const ovText = collectText(tree).join("\n");
+      assert.doesNotMatch(ovText, /Profiler views/);
+    }
+  }
+
+  // Cursor error renders Reset pagination button; agent switch drops stale cursor from queryKey
+  let switchIdx = 0;
+  let seenQueryKey;
+  const cachedConsumption = {
+    key: "agent-1|consumption|current_segment||",
+    snapshot: makeSampleSnapshot({ view: "consumption" }),
+  };
+  const { ContextPopover: CursorErrPopover } = loadClientModule("client/context.tsx", {
+    react: {
+      useEffect: (effect) => effect(),
+      useState: (init) => {
+        const idx = switchIdx++;
+        if (idx === 1) return ["consumption", () => {}];
+        if (idx === 6) return ["cursor-page-2", () => {}];
+        if (idx === 13) return [cachedConsumption, () => {}];
+        return [typeof init === "function" ? init() : init, () => {}];
+      },
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    },
+    "@tanstack/react-query": {
+      useQuery: (opts) => {
+        if (Array.isArray(opts?.queryKey) && opts.queryKey[0] === "token-profiler") {
+          seenQueryKey = opts.queryKey;
+          return {
+            isPending: false,
+            isFetching: false,
+            isError: true,
+            error: new Error("Profiler cursor has expired."),
+            refetch: async () => {},
+            data: undefined,
+          };
+        }
+        return { isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: undefined };
+      },
+    },
+  });
+  const cursorErrTree = CursorErrPopover(makeProps(false, "agent-1"));
+  collectText(cursorErrTree);
+  assert.equal(seenQueryKey.at(-1), "cursor-page-2");
+  switchIdx = 0;
+  const resetBtn = findElements(cursorErrTree, (el) => el.type === "Pressable" && el.props?.accessibilityLabel === "Reset pagination to first page")[0];
+  assert.ok(resetBtn);
+
+  // When trackedAgent differs from agentId on first render, effectiveCursor in queryKey is null
+  let agentSwitchIdx = 0;
+  let switchedQueryKey;
+  const { ContextPopover: AgentSwitchCursorPopover } = loadClientModule("client/context.tsx", {
+    react: {
+      useEffect: (effect) => effect(),
+      useState: (init) => {
+        const idx = agentSwitchIdx++;
+        if (idx === 0) return ["agent-old", () => {}];
+        if (idx === 6) return ["cursor-from-old-agent", () => {}];
+        return [typeof init === "function" ? init() : init, () => {}];
+      },
+      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+    },
+    "@tanstack/react-query": {
+      useQuery: (opts) => {
+        if (Array.isArray(opts?.queryKey) && opts.queryKey[0] === "token-profiler") {
+          switchedQueryKey = opts.queryKey;
+        }
+        return { isPending: true, isFetching: true, isError: false, refetch: async () => {}, data: undefined };
+      },
+    },
+  });
+  collectText(AgentSwitchCursorPopover(makeProps(false, "agent-new")));
+  assert.equal(switchedQueryKey.at(-1), null);
 });

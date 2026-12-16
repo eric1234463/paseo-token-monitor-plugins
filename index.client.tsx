@@ -22,33 +22,36 @@ export default function contribute(client: PluginClientContext) {
     if (lifetime.signal.aborted) return;
     if (!agent.workspaceId || !providerId(agent.provider) || agent.archivedAt) return remove(agent.id);
     const existing = pills.get(agent.id);
+    // Directory replay is not cache activity. The host update is an upper bound on the last usage.
+    const updated = Date.parse(agent.updatedAt);
+    const observedAt = Number.isFinite(updated) ? Math.min(updated, Date.now()) : Date.now();
     if (existing?.workspaceId === agent.workspaceId && existing.provider === agent.provider) {
-      existing.cacheStore.update(agent);
+      existing.cacheStore.update(agent, observedAt);
       return;
     }
     remove(agent.id);
     const cacheStore = createCacheStore();
-    cacheStore.update(agent);
+    cacheStore.update(agent, observedAt);
     const workspaceId = agent.workspaceId;
     const onCompact = (compact: boolean) => {
-      registrations[0].update({ title: compact ? "Token usage" : "Provider usage limits" });
+      registrations[0].update({ title: compact ? "Token usage" : "Average tokens per second" });
       for (const registration of registrations.slice(1)) registration.update({ visible: !compact });
     };
-    const registrations = (["limits", "tokens", "cache", "context"] as const).map((section) => {
+    const registrations = (["tokens", "cache", "context"] as const).map((section) => {
       let registration: PluginButtonRegistration;
       const onLabel = (label: string) => registration?.update({ label });
-      const titles = { limits: "Provider usage limits", tokens: "Average tokens per second", cache: "Prompt cache expiry", context: "Context window breakdown" };
-      const labels = { limits: "Limits…", tokens: "Tokens…", cache: "Cache…", context: "Context…" };
+      const titles = { tokens: "Average tokens per second", cache: "Prompt cache expiry", context: "Context window breakdown" };
+      const labels = { tokens: "Speed…", cache: "Cache…", context: "Context…" };
       const Icon = section === "context"
         ? (props: PluginButtonIconProps) => <ContextIcon {...props} onLabel={onLabel} />
         : section === "cache" ? (props: PluginButtonIconProps) => <CacheIcon {...props} cacheStore={cacheStore} onLabel={onLabel} />
-        : (props: PluginButtonIconProps) => <UsageIcon {...props} section={section} onLabel={onLabel} onCompact={section === "limits" ? onCompact : undefined} />;
+        : (props: PluginButtonIconProps) => <UsageIcon {...props} onLabel={onLabel} onCompact={onCompact} />;
       const Content = section === "context"
         ? (props: PluginButtonContentProps) => <ContextPopover {...props} />
         : section === "cache" ? (props: PluginButtonContentProps) => <CachePopover {...props} cacheStore={cacheStore} />
-        : (props: PluginButtonContentProps) => section === "limits" && props.layout.compact
+        : (props: PluginButtonContentProps) => props.layout.compact
           ? <MobileUsagePopover {...props} cacheStore={cacheStore} />
-          : <UsagePopover {...props} section={section} />;
+          : <UsagePopover {...props} />;
       registration = client.addComposerPill({
         id: `usage-${section}`, workspaceId, agentId: agent.id,
         button: { title: titles[section], label: labels[section], icon: Icon, behavior: { kind: "popover", Content } },
@@ -62,7 +65,8 @@ export default function contribute(client: PluginClientContext) {
     subscription = directory.subscription;
     subscription.subscribe({
       snapshot({ entries }) {
-        for (const id of pills.keys()) remove(id);
+        const active = new Set(entries.map(({ agent }) => agent.id));
+        for (const id of pills.keys()) if (!active.has(id)) remove(id);
         for (const { agent } of entries) register(agent);
       },
       update(message) {

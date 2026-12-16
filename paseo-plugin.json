@@ -1,11 +1,9 @@
 {
   "id": "paseo-token-monitor-plugins",
   "name": "Token analyst",
-  "description": "Analyze Codex, Claude, Grok, Devin, Antigravity, and Pi token usage and hand off work to a new agent before account limits are reached.",
+  "description": "Analyze Codex, Claude, Grok, Devin, Antigravity, and Pi token usage and track speed, cache and context.",
   "media": [
-    "assets/pills.png",
-    "assets/usage.png",
-    "assets/limits.png",
+    "assets/speed.png",
     "assets/context.png",
     "assets/cache.png"
   ],

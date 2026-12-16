@@ -233,8 +233,9 @@ function monitor(readOutput, options = {}) {
     ...options,
   });
   const agent = { id: "agent-one", provider: "codex" };
-  const context = { paseo: { agents: { ref() { return { refresh: async () => {}, current: () => ({ provider: "codex", status: activeTurn ? "running" : "idle", activeTurn, persistence: { sessionId: "session-one" } }) }; } } } };
+  const context = { paseo: { agents: { ref() { return { refresh: async () => { if (agent.offline) throw Error("offline"); }, current: () => ({ provider: agent.provider, status: activeTurn ? "running" : "idle", activeTurn, persistence: { sessionId: "session-one" } }) }; } } } };
   return {
+    agent,
     setTime(value) { time = value; },
     read: () => query({ agentId: agent.id }, context),
     start: (turnId = "turn-one") => { activeTurn = { turnId, startedAt: new Date(time.wall).toISOString() }; handlers.get("agent.turn_started")({ agent, turnId }); },
@@ -243,6 +244,30 @@ function monitor(readOutput, options = {}) {
     remove, handlers, lifetime,
   };
 }
+
+test("a transient refresh failure retains speed only for the matching provider and session", async () => {
+  const m = monitor(async () => 300);
+  m.start();
+  m.setTime({ wall: 107000, monotonic: 7000 });
+  await m.end();
+  m.agent.offline = true;
+  assert.equal((await m.read()).tokensPerSecond, 50);
+  m.agent.provider = "claude";
+  assert.equal((await m.read()).tokensPerSecond, null);
+  m.remove();
+});
+
+test("switching provider on the same agent drops the previous turn speed", async () => {
+  const m = monitor(async () => 300, { store: { read: async () => null, save: async () => {} } });
+  m.start();
+  m.setTime({ wall: 107000, monotonic: 7000 });
+  await m.end();
+  assert.equal((await m.read()).tokensPerSecond, 50);
+  m.agent.provider = "claude";
+  assert.equal((await m.read()).tokensPerSecond, null);
+  assert.equal((await m.read()).status, "waiting");
+  m.remove();
+});
 
 test("lifecycle measurement includes waits, retains the completed reading on new turns and uses monotonic elapsed time", async () => {
   const m = monitor(async (...args) => { assert.deepEqual(args.slice(0, 4), ["codex", "session-one", 100000, 107000]); return 300; });

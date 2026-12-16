@@ -85,19 +85,19 @@ export function BadgeTag({
   tone?: "neutral" | "accent" | "success" | "warning" | "danger";
   theme: ProfilerTheme;
 }) {
-  const color = toneColor(theme, tone);
+  const color = tone === "neutral" ? theme.colors.foregroundMuted : toneColor(theme, tone);
   return (
     <View
       style={{
-        paddingHorizontal: 6,
-        paddingVertical: 2,
-        borderRadius: 4,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 6,
         borderWidth: 1,
-        borderColor: color,
+        borderColor: theme.colors.border,
         backgroundColor: theme.colors.surface2,
       }}
     >
-      <Text style={{ color, fontSize: 11, fontWeight: "600" }}>{text}</Text>
+      <Text style={{ color, fontSize: 12, fontWeight: "600" }}>{text}</Text>
     </View>
   );
 }
@@ -116,7 +116,7 @@ export function SectionCard({
   return (
     <View
       style={{
-        padding: 10,
+        padding: 12,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: theme.colors.border,
@@ -126,7 +126,11 @@ export function SectionCard({
     >
       {title || trailing ? (
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          {title ? <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 13 }}>{title}</Text> : null}
+          {title ? (
+            <Text accessibilityRole="header" style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>
+              {title}
+            </Text>
+          ) : null}
           {trailing}
         </View>
       ) : null}
@@ -142,6 +146,7 @@ export function MetricRow({
   compact,
   theme,
   valueTone = "default",
+  prominent = false,
 }: {
   label: string;
   value: string;
@@ -149,6 +154,7 @@ export function MetricRow({
   compact: boolean;
   theme: ProfilerTheme;
   valueTone?: "default" | "muted" | "warning" | "danger" | "accent";
+  prominent?: boolean;
 }) {
   const color = valueTone === "muted"
     ? theme.colors.foregroundMuted
@@ -169,12 +175,12 @@ export function MetricRow({
           gap: compact ? 2 : 12,
         }}
       >
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{label}</Text>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, flexShrink: 1 }}>{label}</Text>
         <Text
           style={{
             color,
-            fontSize: 12,
-            fontWeight: "600",
+            fontSize: prominent ? 17 : 14,
+            fontWeight: prominent ? "700" : "600",
             fontVariant: ["tabular-nums"],
             textAlign: compact ? "left" : "right",
             flexShrink: 1,
@@ -183,7 +189,7 @@ export function MetricRow({
           {value}
         </Text>
       </View>
-      {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{note}</Text> : null}
+      {note ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{note}</Text> : null}
     </View>
   );
 }
@@ -211,10 +217,10 @@ export function ProfilerProgressBar({
           ? { text: valueText }
           : { min: 0, max: 100, now: clamped, text: valueText }
       }
-      style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface2, overflow: "hidden" }}
+      style={{ height: 8, borderRadius: 4, backgroundColor: theme.colors.surface2, overflow: "hidden" }}
     >
       {clamped === null || clamped <= 0 ? null : (
-        <View style={{ height: 6, width: `${clamped}%`, backgroundColor: barColor }} />
+        <View style={{ height: 8, width: `${clamped}%`, backgroundColor: barColor }} />
       )}
     </View>
   );
@@ -235,23 +241,23 @@ export function StateBanner({
     ? theme.colors.statusDanger
     : tone === "warning"
       ? theme.colors.statusWarning
-      : theme.colors.foregroundMuted;
+      : theme.colors.foreground;
   return (
     <View
       accessibilityRole={tone === "info" ? undefined : "alert"}
       style={{
-        padding: 8,
-        borderRadius: 6,
+        padding: 10,
+        borderRadius: 8,
         borderWidth: 1,
         borderColor: tone === "info" ? theme.colors.border : color,
         backgroundColor: theme.colors.surface2,
-        gap: 2,
+        gap: 4,
       }}
     >
-      <Text style={{ color: tone === "info" ? theme.colors.foreground : color, fontSize: 12, fontWeight: "600" }}>
+      <Text style={{ color, fontSize: 14, fontWeight: "600" }}>
         {title}
       </Text>
-      {detail ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{detail}</Text> : null}
+      {detail ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>{detail}</Text> : null}
     </View>
   );
 }
@@ -330,7 +336,7 @@ export function DiagnosticBanners({
     .filter(([, entry]) => entry.status === "denied");
 
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 8 }}>
       {isError ? (
         <StateBanner
           tone="warning"
@@ -432,7 +438,7 @@ export function ActionButton({
       style={{
         minHeight: 44,
         paddingHorizontal: 12,
-        paddingVertical: 8,
+        paddingVertical: 10,
         borderRadius: 6,
         borderWidth: 1,
         borderColor: tone === "danger" && !selected ? theme.colors.statusDanger : theme.colors.border,
@@ -442,7 +448,7 @@ export function ActionButton({
         opacity: disabled ? 0.5 : 1,
       }}
     >
-      <Text style={{ color: textColor, fontSize: 12, fontWeight: "600", textAlign: "center" }}>{label}</Text>
+      <Text style={{ color: textColor, fontSize: 14, fontWeight: "600", textAlign: "center" }}>{label}</Text>
     </Pressable>
   );
 }

@@ -122,6 +122,8 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   { readCompleted = readCompletedSpeed, store = createSpeedStore(undefined, signal) } = {}) {
   const turns = new Map<string, {
     turnId: string | null;
+    provider: SupportedProvider;
+    sessionId?: string;
     start: ReturnType<typeof clock>;
     ttftMs: number | null;
     reading: SpeedReading;
@@ -179,7 +181,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
       ensureTimeline(agent.id, context?.paseo);
       const beforeResolved = provider === "antigravity" && lastSeenUsage.has(agent.id);
       const beforeUsage = beforeResolved ? (lastSeenUsage.get(agent.id) ?? null) : null;
-      const turn = { turnId, start: clock(), ttftMs: null, reading: empty("running"), ended: false, beforeUsage, beforeResolved };
+      const turn = { turnId, provider, start: clock(), ttftMs: null, reading: empty("running"), ended: false, beforeUsage, beforeResolved };
       turns.set(agent.id, turn);
       if (provider === "antigravity" && !beforeResolved && context?.paseo) {
         const ref = context.paseo.agents.ref(agent.id);
@@ -210,6 +212,8 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
         const currentAgent = ref.current();
         const sessionId = currentAgent?.persistence?.sessionId;
         const provider = providerId(agent.provider);
+        if (currentAgent && providerId(currentAgent.provider) !== turn.provider) return;
+        turn.sessionId = sessionId;
         const afterUsage = currentAgent?.lastUsage ?? null;
         if (provider === "antigravity") lastSeenUsage.set(agent.id, afterUsage);
         const transcriptOutput = sessionId && provider
@@ -245,14 +249,28 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
   ];
   server.handle(speedRpc, async ({ agentId }, { paseo }) => {
     if (signal.aborted || disposed) return empty("waiting");
-    const current = turns.get(agentId)?.reading;
-    if (current?.status === "available") return current;
     try {
       const ref = paseo.agents.ref(agentId);
-      await ref.refresh();
+      try {
+        await ref.refresh();
+      } catch {
+        // Only reuse a completed measurement if the host still identifies its session.
+        const known = ref.current();
+        const saved = latest.get(agentId);
+        if (!signal.aborted && !disposed && known && saved?.reading &&
+            saved.provider === providerId(known.provider) && saved.sessionId === known.persistence?.sessionId) {
+          return { ...saved.reading, status: turns.get(agentId)?.reading.status ?? "available" };
+        }
+        return empty("waiting");
+      }
       const agent = ref.current();
       const provider = agent && providerId(agent.provider);
       const sessionId = agent?.persistence?.sessionId;
+      const turn = turns.get(agentId);
+      if (turn && (turn.provider !== provider || (turn.reading.status === "available" && turn.sessionId !== sessionId))) {
+        turns.delete(agentId);
+        lastSeenUsage.delete(agentId);
+      }
       if (provider) ensureTimeline(agentId, paseo);
       if (provider && sessionId) {
         let saved = latest.get(agentId);
@@ -262,7 +280,11 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
           const recovered = await readCompleted(provider, sessionId, signal).catch(() => null);
           const reading = recovered && (!cached || Date.parse(recovered.completedAt!) > Date.parse(cached.completedAt!)) ? recovered : cached;
           if (signal.aborted || disposed) return empty("waiting");
-          if (completions.get(agentId) !== version) return latest.get(agentId)?.reading ?? cached ?? empty("waiting");
+          if (completions.get(agentId) !== version) {
+            const newer = latest.get(agentId);
+            return newer?.provider === provider && newer.sessionId === sessionId
+              ? newer.reading ?? empty("waiting") : empty("waiting");
+          }
           // A completed lifecycle reading wins over an older recovery still in flight.
           saved = latest.get(agentId);
           if (!saved || saved.provider !== provider || saved.sessionId !== sessionId) {
@@ -274,7 +296,7 @@ export function registerSpeed(server: PluginServerContext, signal: AbortSignal,
         if (saved.reading) return { ...saved.reading, status: turns.get(agentId)?.reading.status ?? (agent?.status === "running" ? "running" : "available") };
       }
     } catch {
-      // Missing usage or timing stays unknown; never substitute a last-request token count.
+      return empty("waiting");
     }
     return turns.get(agentId)?.reading ?? empty("waiting");
   });

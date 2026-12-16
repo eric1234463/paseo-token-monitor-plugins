@@ -1,11 +1,14 @@
+import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { ProfileSnapshot, ProfileView, WasteFinding } from "../shared/profiler";
+import type { ProfileSnapshot, WasteFinding } from "../shared/profiler";
 import {
+  ActionButton,
   BadgeTag,
   MetricRow,
   ProfilerProgressBar,
   SectionCard,
   confidenceText,
+  coverageText,
   formatMetricValue,
   formatTokenCount,
 } from "./profiler-components";
@@ -25,14 +28,14 @@ function windowSummaryText(snapshot: ProfileSnapshot): {
     return {
       value: `${Math.round(used).toLocaleString("en-US")} / ${Math.round(max).toLocaleString("en-US")} tokens${pctText}`,
       pct: pct ?? Math.min(100, (used / max) * 100),
-      note: window.stale ? (window.staleReason ?? "Stale: turn completed without a new sample") : "Occupancy excludes output",
+      note: window.stale ? (window.staleReason ?? "Stale: turn completed without a new sample") : null,
     };
   }
   if (window.visibleEstimateFallback && window.visibleEstimateFallback.value !== null) {
     return {
       value: `${formatTokenCount(window.visibleEstimateFallback.value, true)} tokens`,
       pct: null,
-      note: "Absent reported max — no utilization %",
+      note: "Reported window maximum unavailable — utilization % hidden",
     };
   }
   return {
@@ -45,23 +48,23 @@ function windowSummaryText(snapshot: ProfileSnapshot): {
 export function ProfilerOverviewView({
   snapshot,
   compact,
-  onSelectView,
   onInspectFinding,
   theme,
 }: {
   snapshot: ProfileSnapshot;
   compact: boolean;
-  onSelectView(view: ProfileView): void;
   onInspectFinding(finding: WasteFinding): void;
   theme: ProfilerTheme;
 }) {
+  const [rawShowDetails, setShowDetails] = useState(false);
+  const showDetails = Boolean(rawShowDetails);
   const windowInfo = windowSummaryText(snapshot);
   const { lastTurnOutput, sessionOutput, topFinding } = snapshot.overview;
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       <SectionCard
-        title="Overview"
+        title="Key metrics"
         trailing={snapshot.overview.window.stale ? <BadgeTag text="Stale" tone="warning" theme={theme} /> : undefined}
         theme={theme}
       >
@@ -71,6 +74,7 @@ export function ProfilerOverviewView({
           note={windowInfo.note}
           compact={compact}
           theme={theme}
+          prominent
         />
         {windowInfo.pct !== null ? (
           <ProfilerProgressBar
@@ -98,6 +102,7 @@ export function ProfilerOverviewView({
           note={lastTurnOutput.reason}
           compact={compact}
           theme={theme}
+          prominent
         />
 
         <MetricRow
@@ -110,6 +115,7 @@ export function ProfilerOverviewView({
           note={sessionOutput.reason}
           compact={compact}
           theme={theme}
+          prominent
         />
       </SectionCard>
 
@@ -119,8 +125,8 @@ export function ProfilerOverviewView({
           trailing={<BadgeTag text={confidenceText(topFinding.confidence)} tone="warning" theme={theme} />}
           theme={theme}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>{topFinding.title}</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>{topFinding.title}</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             {topFinding.measured && topFinding.affectedTokens !== null
               ? `${formatTokenCount(topFinding.affectedTokens, true)} affected tokens · `
               : "Unmeasured · "}
@@ -133,50 +139,66 @@ export function ProfilerOverviewView({
             style={{
               minHeight: 44,
               paddingHorizontal: 12,
+              paddingVertical: 10,
               borderRadius: 6,
               backgroundColor: theme.colors.accent,
               justifyContent: "center",
               alignItems: "center",
             }}
           >
-            <Text style={{ color: theme.colors.accentForeground, fontSize: 12, fontWeight: "600" }}>
+            <Text style={{ color: theme.colors.accentForeground, fontSize: 14, fontWeight: "600" }}>
               Open finding evidence
             </Text>
           </Pressable>
         </SectionCard>
       ) : null}
 
-      <SectionCard title="Profiler views" theme={theme}>
-        <View style={{ flexDirection: compact ? "column" : "row", flexWrap: "wrap", gap: 8 }}>
-          {([
-            ["context", "Context", "Capacity, composition & instructions"],
-            ["consumption", "Consumption", snapshot.consumption ? "I/C/N/O/W/R & per-turn bars" : "Unavailable"],
-            ["waste", "Waste", snapshot.waste ? `${snapshot.waste.totalFindings} finding(s)` : "Unavailable"],
-            ["automation", "Automation", snapshot.automation ? (snapshot.automation.optInEnabled ? "Opted in" : "Local hints & opt-in") : "Unavailable"],
-          ] as const).map(([viewId, label, hint]) => (
-            <Pressable
-              key={viewId}
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${label} view: ${hint}`}
-              onPress={() => onSelectView(viewId)}
-              style={{
-                flex: compact ? undefined : 1,
-                minWidth: compact ? undefined : 140,
-                minHeight: 44,
-                padding: 8,
-                borderRadius: 6,
-                borderWidth: 1,
-                borderColor: theme.colors.border,
-                backgroundColor: theme.colors.surface2,
-                justifyContent: "center",
-                gap: 2,
-              }}
-            >
-              <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>{label}</Text>
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{hint}</Text>
-            </Pressable>
-          ))}
-        </View>
+      <SectionCard
+        title="Summary status"
+        trailing={
+          <ActionButton
+            label={showDetails ? "Hide details" : "Details"}
+            accessibilityLabel={showDetails ? "Hide overview source details" : "Show overview source details"}
+            onPress={() => setShowDetails((prev) => !prev)}
+            theme={theme}
+          />
+        }
+        theme={theme}
+      >
+        <MetricRow
+          label="Waste findings"
+          value={snapshot.waste ? `${snapshot.waste.totalFindings}` : "Unavailable"}
+          compact={compact}
+          theme={theme}
+        />
+        <MetricRow
+          label="Automation"
+          value={snapshot.automation ? (snapshot.automation.optInEnabled ? "Opted in" : "Memory-only") : "Unavailable"}
+          compact={compact}
+          theme={theme}
+        />
+        {showDetails ? (
+          <View style={{ gap: 8, paddingTop: 4 }}>
+            <MetricRow
+              label="Provider / model"
+              value={[snapshot.overview.provider ?? "Unknown", snapshot.overview.model ?? "Unknown model"].join(" · ")}
+              compact={compact}
+              theme={theme}
+            />
+            <MetricRow
+              label="Usage source"
+              value={snapshot.capabilities.nativeUsage.source ?? snapshot.capabilities.timeline.source ?? "Timeline"}
+              compact={compact}
+              theme={theme}
+            />
+            <MetricRow
+              label="Scan coverage"
+              value={`${coverageText(snapshot.coverage.status)} (${snapshot.coverage.scannedItems} items)`}
+              compact={compact}
+              theme={theme}
+            />
+          </View>
+        ) : null}
       </SectionCard>
     </View>
   );

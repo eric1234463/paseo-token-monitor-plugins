@@ -66,25 +66,25 @@ export function LegacySkillsSection({ data, theme }: { data: ContextBreakdown; t
   const visible = expanded || !canToggle ? used : used.slice(0, MAX_VISIBLE_SKILLS);
   const hiddenByCap = Math.max(0, data.usedSkillsCount - used.length);
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Skills</Text>
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 15 }}>Skills</Text>
         <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
           {hasMetadata && loadedCount !== null
             ? `${data.usedSkillsCount} of ${loadedCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`
             : `${data.usedSkillsCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`}
         </Text>
       </View>
-      <View style={{ padding: 10, borderRadius: 8, backgroundColor: theme.colors.surface1, gap: 4 }}>
+      <View style={{ padding: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface1, gap: 8 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>SKILL.md content</Text>
-          <Text style={{ color: data.skillContentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>SKILL.md content</Text>
+          <Text style={{ color: data.skillContentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 14, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
             {skillContentSummary(data)}
           </Text>
         </View>
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Loaded metadata</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>Loaded metadata</Text>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
             {hasMetadata && data.skillMetadataTokens !== null
               ? `${formatTokenCount(data.skillMetadataTokens, true)} tokens (${loadedCount ?? 0} loaded${data.usedSkillsCount > 0 && data.usedSkillMetadataTokens !== null ? `, ${formatTokenCount(data.usedSkillMetadataTokens, true)} used` : ""})`
               : "Unavailable"}
@@ -92,10 +92,10 @@ export function LegacySkillsSection({ data, theme }: { data: ContextBreakdown; t
         </View>
       </View>
       {visible.map((skill) => (
-        <View key={skill.name} style={{ gap: 2 }}>
+        <View key={skill.name} style={{ gap: 4 }}>
           <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-            <Text style={{ color: theme.colors.foreground, flex: 1 }} numberOfLines={1}>{skill.name}</Text>
-            <Text style={{ color: skill.contentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+            <Text style={{ color: theme.colors.foreground, fontSize: 14, flex: 1 }} numberOfLines={1}>{skill.name}</Text>
+            <Text style={{ color: skill.contentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
               {skill.contentTokens === null
                 ? "Content unavailable"
                 : `${formatTokenCount(skill.contentTokens, true)}${skill.unmeasuredReads > 0 ? "+" : ""}`}
@@ -116,9 +116,9 @@ export function LegacySkillsSection({ data, theme }: { data: ContextBreakdown; t
           accessibilityRole="button"
           accessibilityLabel={expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
           onPress={() => setExpanded((prev) => !prev)}
-          style={{ minHeight: 44, paddingHorizontal: 10, justifyContent: "center", alignItems: "center", borderRadius: 6, backgroundColor: theme.colors.surface2 }}
+          style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: "center", alignItems: "center", borderRadius: 6, backgroundColor: theme.colors.surface2 }}
         >
-          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600" }}>
             {expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
           </Text>
         </Pressable>
@@ -142,10 +142,10 @@ export function LegacyPartRow({
   const share = part.sharePct;
   const color = share !== null && share >= 50 ? theme.colors.statusWarning : theme.colors.accent;
   return (
-    <View style={{ gap: 6 }}>
+    <View style={{ gap: 8 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{contextPartLabels[part.part]}</Text>
-        <Text style={{ color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
+        <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 14 }}>{contextPartLabels[part.part]}</Text>
+        <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {share === null ? "—" : `${share.toFixed(1)}%`}
         </Text>
       </View>
@@ -177,34 +177,34 @@ function EventDrillList({
 }) {
   if (eventIds.length === 0) {
     return (
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
         No itemized local event references in this page.
       </Text>
     );
   }
   return (
-    <View style={{ gap: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: theme.colors.border }}>
+    <View style={{ gap: 8, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: theme.colors.border }}>
       {eventIds.slice(0, 10).map((eventId) => {
         const span = spansById.get(eventId);
         if (!span) {
           return (
-            <Text key={eventId} style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+            <Text key={eventId} style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
               Event ref {eventId} (timeline navigation unavailable; local reference only)
             </Text>
           );
         }
         return (
           <View key={eventId} style={{ gap: 2, paddingVertical: 2 }}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
-              <Text style={{ color: theme.colors.foreground, fontSize: 11, fontWeight: "600", flex: 1 }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", flex: 1 }}>
                 {span.previewLabel || span.toolName || spanCategoryLabels[span.category]}
               </Text>
-              <Text style={{ color: theme.colors.foreground, fontSize: 11, fontVariant: ["tabular-nums"] }}>
-                {formatTokenCount(span.estimatedTokens, true)} tok
+              <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+                {formatTokenCount(span.estimatedTokens, true)} tokens
               </Text>
             </View>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              Ref {span.itemId} · {span.turnId ? `Turn ${span.turnId}` : `Seg ${span.segmentIndex}`}
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              Ref {span.itemId} · {span.turnId ? `Turn ${span.turnId}` : `Segment ${span.segmentIndex}`}
               {span.transport ? ` · ${span.transport}` : ""}
               {span.partial ? " · partial" : ""}
               {span.clipped ? " · clipped" : ""}
@@ -214,7 +214,7 @@ function EventDrillList({
         );
       })}
       {eventIds.length > 10 ? (
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           Showing 10 of {eventIds.length} event references.
         </Text>
       ) : null}
@@ -236,24 +236,24 @@ function ToolDrillRow({
   theme: ProfilerTheme;
 }) {
   return (
-    <View style={{ gap: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: theme.colors.border }}>
+    <View style={{ gap: 8, paddingLeft: 10, borderLeftWidth: 2, borderLeftColor: theme.colors.border }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${tool.name} (${tool.transport}), ${formatTokenCount(tool.tokens, true)} tokens`}
         accessibilityState={{ expanded }}
         onPress={onToggle}
-        style={{ minHeight: 36, justifyContent: "center", paddingVertical: 4 }}
+        style={{ minHeight: 44, justifyContent: "center", paddingVertical: 6, gap: 4 }}
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600", flex: 1 }} numberOfLines={1}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", flex: 1 }} numberOfLines={1}>
             {expanded ? "▾" : "▸"} {tool.name} ({tool.transport})
           </Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
             {formatTokenCount(tool.tokens, true)}
             {tool.sharePct !== null ? ` (${tool.sharePct.toFixed(1)}%)` : ""}
           </Text>
         </View>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {tool.spanCount} span{tool.spanCount === 1 ? "" : "s"} · {tool.eventIds.length} event ref{tool.eventIds.length === 1 ? "" : "s"}
         </Text>
       </Pressable>
@@ -282,19 +282,28 @@ function CategoryDrillRow({
   const share = category.sharePct;
   const barColor = share !== null && share >= 50 ? theme.colors.statusWarning : theme.colors.accent;
   return (
-    <View style={{ gap: 6, padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface2 }}>
+    <View
+      style={{
+        gap: 8,
+        padding: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        borderColor: expanded ? theme.colors.accent : theme.colors.border,
+        backgroundColor: theme.colors.surface2,
+      }}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${category.label}, ${formatTokenCount(category.tokens, true)} tokens`}
         accessibilityState={{ expanded }}
         onPress={onToggle}
-        style={{ minHeight: 40, justifyContent: "center", gap: 4 }}
+        style={{ minHeight: 44, justifyContent: "center", gap: 6 }}
       >
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12, flex: 1 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 14, flex: 1 }}>
             {expanded ? "▾" : "▸"} {category.label}
           </Text>
-          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
+          <Text style={{ color: theme.colors.foreground, fontSize: 14, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
             {formatTokenCount(category.tokens, true)} {share === null ? "" : `(${share.toFixed(1)}%)`}
           </Text>
         </View>
@@ -305,14 +314,14 @@ function CategoryDrillRow({
           barColor={barColor}
           theme={theme}
         />
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
           {category.spanCount} span{category.spanCount === 1 ? "" : "s"}
           {category.partialCount > 0 ? ` · ${category.partialCount} partial` : ""}
           {category.tools.length > 0 ? ` · ${category.tools.length} tool${category.tools.length === 1 ? "" : "s"}` : ""}
         </Text>
       </Pressable>
       {expanded ? (
-        <View style={{ gap: 6 }}>
+        <View style={{ gap: 8 }}>
           {category.tools.length > 0 ? (
             category.tools.map((tool) => {
               const key = `${category.category}:${tool.name}`;
@@ -357,8 +366,8 @@ function SkillAttributionList({
       trailing={catalogEstimatedTokens !== null ? <BadgeTag text={`Catalog ~${catalogEstimatedTokens.toLocaleString("en-US")}`} theme={theme} /> : undefined}
       theme={theme}
     >
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-        Catalog estimates from commands() stay outside the visible segment sum. Distinguish available, invoked, read and injected skills.
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+        Catalog estimates from commands() stay outside the visible segment sum.
       </Text>
       {visible.map((skill) => {
         const flags = [
@@ -427,8 +436,10 @@ export function ProfilerContextView({
 }) {
   const [rawExpandedCategory, setExpandedCategory] = useState<string | null>(null);
   const [rawExpandedTool, setExpandedTool] = useState<string | null>(null);
+  const [rawShowNotes, setShowNotes] = useState(false);
   const expandedCategory = typeof rawExpandedCategory === "string" ? rawExpandedCategory : null;
   const expandedTool = typeof rawExpandedTool === "string" ? rawExpandedTool : null;
+  const showNotes = Boolean(rawShowNotes);
 
   const spansById = new Map<string, SpanRecord>();
   for (const row of snapshot?.rows ?? []) {
@@ -450,20 +461,24 @@ export function ProfilerContextView({
   const nonInstructionCategories = (context?.categories ?? []).filter((cat) => !INSTRUCTION_CATEGORIES.has(cat.category));
 
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 8 }}>
       <View style={{ flexDirection: compact ? "column" : "row", gap: 8 }}>
-        <ActionButton
-          label="Current segment"
-          selected={scope === "current_segment"}
-          onPress={() => onScopeChange("current_segment")}
-          theme={theme}
-        />
-        <ActionButton
-          label="Scanned history"
-          selected={scope === "scanned_history"}
-          onPress={() => onScopeChange("scanned_history")}
-          theme={theme}
-        />
+        <View style={{ flex: compact ? undefined : 1 }}>
+          <ActionButton
+            label="Current segment"
+            selected={scope === "current_segment"}
+            onPress={() => onScopeChange("current_segment")}
+            theme={theme}
+          />
+        </View>
+        <View style={{ flex: compact ? undefined : 1 }}>
+          <ActionButton
+            label="Scanned history"
+            selected={scope === "scanned_history"}
+            onPress={() => onScopeChange("scanned_history")}
+            theme={theme}
+          />
+        </View>
       </View>
 
       <SectionCard
@@ -471,16 +486,19 @@ export function ProfilerContextView({
         trailing={windowInfo?.stale ? <BadgeTag text="Stale" tone="warning" theme={theme} /> : undefined}
         theme={theme}
       >
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 12 }}>Window used</Text>
-          <Text style={{ color: theme.colors.foreground, fontVariant: ["tabular-nums"], fontSize: 12, fontWeight: "600" }}>
-            {authoritative
+        <MetricRow
+          label="Window used"
+          value={
+            authoritative
               ? `${usedPct!.toFixed(1)}%`
               : visibleFallback !== null
                 ? `${formatTokenCount(visibleFallback, true)} tokens`
-                : "Not provided"}
-          </Text>
-        </View>
+                : "Not provided"
+          }
+          compact={compact}
+          theme={theme}
+          prominent
+        />
         {authoritative ? (
           <>
             <ProfilerProgressBar
@@ -501,9 +519,9 @@ export function ProfilerContextView({
         )}
       </SectionCard>
 
-      {context ? (
+      {context && (context.compaction.count > 0 || context.compaction.failedCount > 0 || context.compaction.unknownBoundary || context.compaction.missingSummary || snapshot?.coverage.truncated) ? (
         <SectionCard title="Compaction & scan boundaries" theme={theme}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
             {context.compaction.count === 0
               ? "No completed compaction observed in scanned items."
               : `Segment #${context.compaction.currentSegmentIndex} · ${context.compaction.count} successful compaction${context.compaction.count === 1 ? "" : "s"}.`}
@@ -511,16 +529,10 @@ export function ProfilerContextView({
             {context.compaction.pendingCount > 0 ? ` ${context.compaction.pendingCount} pending.` : ""}
             {context.compaction.unknownBoundary ? " Compaction boundary unknown." : ""}
             {context.compaction.missingSummary ? " Replacement summary missing." : ""}
-            {" Even a full scan cannot prove current residency."}
           </Text>
           {snapshot?.coverage.truncated ? (
             <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
               Long chat: only the latest {snapshot.coverage.scannedItems} items were scanned, so part shares and earlier skill reads or invocations outside this window are omitted.
-            </Text>
-          ) : null}
-          {context.partialSpanCount > 0 || context.skippedBinaryCount > 0 || context.skippedModalityCount > 0 || context.unknownResultCount > 0 ? (
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              Incomplete spans: {context.partialSpanCount} partial · {context.unknownResultCount} missing result text · {context.skippedBinaryCount} skipped binary · {context.skippedModalityCount} unsupported modality.
             </Text>
           ) : null}
         </SectionCard>
@@ -533,10 +545,10 @@ export function ProfilerContextView({
             <LegacyPartRow key={row.part} part={row} theme={theme} />
           ))}
           {legacyBreakdown.overheadTokens !== null && used !== null && max !== null && max > 0 ? (
-            <View style={{ gap: 6 }}>
+            <View style={{ gap: 8 }}>
               <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-                <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>System prompt & definitions</Text>
-                <Text style={{ color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
+                <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 14 }}>System prompt & definitions</Text>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14, fontVariant: ["tabular-nums"] }}>
                   {Math.min(100, (legacyBreakdown.overheadTokens / max) * 100).toFixed(1)}%
                 </Text>
               </View>
@@ -583,14 +595,14 @@ export function ProfilerContextView({
           <SectionCard
             title="Visible composition"
             trailing={
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 15, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
                 {formatTokenCount(context.totalEstimatedTokens, true)} tokens
               </Text>
             }
             theme={theme}
           >
             {nonInstructionCategories.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
                 No visible conversation or tool spans recorded in this segment.
               </Text>
             ) : (
@@ -609,13 +621,9 @@ export function ProfilerContextView({
             )}
           </SectionCard>
 
-          <SectionCard title="Instruction evidence" theme={theme}>
-            {instructionCategories.length === 0 ? (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                No proven injected instruction blocks observed with provenance.
-              </Text>
-            ) : (
-              instructionCategories.map((cat) => (
+          {instructionCategories.length > 0 ? (
+            <SectionCard title="Instruction evidence" theme={theme}>
+              {instructionCategories.map((cat) => (
                 <CategoryDrillRow
                   key={cat.category}
                   category={cat}
@@ -626,11 +634,73 @@ export function ProfilerContextView({
                   spansById={spansById}
                   theme={theme}
                 />
-              ))
+              ))}
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                Only provenance-verified instructions appear here; Harness is never inferred by subtraction.
+              </Text>
+            </SectionCard>
+          ) : null}
+
+          <SkillAttributionList
+            skills={context.skills}
+            catalogEstimatedTokens={context.catalogEstimatedTokens}
+            compact={compact}
+            theme={theme}
+          />
+
+          <SectionCard
+            title="Unexplained difference & methodology"
+            trailing={
+              <ActionButton
+                label={showNotes ? "Hide notes" : "How estimates work"}
+                accessibilityLabel={showNotes ? "Hide context estimation notes" : "Show context estimation notes"}
+                onPress={() => setShowNotes((prev) => !prev)}
+                theme={theme}
+              />
+            }
+            theme={theme}
+          >
+            {context.reportedMinusVisible.aligned && context.reportedMinusVisible.value !== null ? (
+              <>
+                <MetricRow
+                  label="Reported minus visible"
+                  value={`${context.reportedMinusVisible.value < 0 ? "-" : ""}${Math.abs(context.reportedMinusVisible.value).toLocaleString("en-US")} tokens`}
+                  valueTone={context.reportedMinusVisible.negativeWarning || context.reportedMinusVisible.value < 0 ? "warning" : "default"}
+                  compact={compact}
+                  theme={theme}
+                  prominent
+                />
+                {context.reportedMinusVisible.negativeWarning || context.reportedMinusVisible.value < 0 ? (
+                  <StateBanner
+                    tone="warning"
+                    title="Negative unexplained difference"
+                    detail="Visible span estimate exceeds reported window usage; do not treat residual as overhead."
+                    theme={theme}
+                  />
+                ) : null}
+              </>
+            ) : (
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 14 }}>
+                Unexplained difference hidden: {context.reportedMinusVisible.reason ?? "incomplete scan or unaligned snapshot."}
+              </Text>
             )}
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-              Only provenance-verified instructions appear here; Harness is never inferred by subtraction.
-            </Text>
+            {showNotes ? (
+              <View style={{ gap: 6, paddingTop: 4 }}>
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                  {context.heuristicNote} Even a full scan cannot prove current residency.
+                </Text>
+                {instructionCategories.length === 0 ? (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    No proven injected instruction blocks observed with provenance (Harness is never inferred by subtraction).
+                  </Text>
+                ) : null}
+                {context.partialSpanCount > 0 || context.skippedBinaryCount > 0 || context.skippedModalityCount > 0 || context.unknownResultCount > 0 ? (
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    Incomplete spans: {context.partialSpanCount} partial · {context.unknownResultCount} missing result text · {context.skippedBinaryCount} skipped binary · {context.skippedModalityCount} unsupported modality.
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
           </SectionCard>
 
           {snapshot?.nextCursor && onLoadMore ? (
@@ -641,44 +711,6 @@ export function ProfilerContextView({
               theme={theme}
             />
           ) : null}
-
-          <SkillAttributionList
-            skills={context.skills}
-            catalogEstimatedTokens={context.catalogEstimatedTokens}
-            compact={compact}
-            theme={theme}
-          />
-
-          <SectionCard title="Unexplained difference & unknowns" theme={theme}>
-            {context.reportedMinusVisible.aligned && context.reportedMinusVisible.value !== null ? (
-              <>
-                <MetricRow
-                  label="Reported minus visible"
-                  value={`${context.reportedMinusVisible.value < 0 ? "-" : ""}${Math.abs(context.reportedMinusVisible.value).toLocaleString("en-US")} tokens`}
-                  valueTone={context.reportedMinusVisible.negativeWarning || context.reportedMinusVisible.value < 0 ? "warning" : "default"}
-                  compact={compact}
-                  theme={theme}
-                />
-                {context.reportedMinusVisible.negativeWarning || context.reportedMinusVisible.value < 0 ? (
-                  <StateBanner
-                    tone="warning"
-                    title="Negative unexplained difference"
-                    detail="Visible span estimate exceeds reported window usage; do not treat residual as overhead."
-                    theme={theme}
-                  />
-                ) : (
-                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
-                    Unexplained difference between aligned reported window usage and visible segment spans (not turned into a pie slice).
-                  </Text>
-                )}
-              </>
-            ) : (
-              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                Unexplained difference hidden: {context.reportedMinusVisible.reason ?? "incomplete scan or unaligned snapshot."}
-              </Text>
-            )}
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>{context.heuristicNote}</Text>
-          </SectionCard>
         </>
       ) : null}
 
