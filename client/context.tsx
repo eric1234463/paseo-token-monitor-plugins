@@ -1,19 +1,72 @@
-import { useRpc } from "@getpaseo/plugin/client";
+import { useAgent, useRpc } from "@getpaseo/plugin/client";
 import type { PluginButtonContentProps, PluginButtonIconProps } from "@getpaseo/plugin/client";
+import { ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { contextBreakdownRpc, contextPartLabels, contextPillLabel } from "../shared/context";
-import type { ContextBreakdown } from "../shared/context";
+import { contextBreakdownRpc, contextPillLabel } from "../shared/context";
+import {
+  PROFILE_DEFAULT_PAGE_SIZE,
+  profileConsentRpc,
+  profileDeleteDataRpc,
+  profileCancelRpc,
+  profileRpc,
+  profileTaskLabelRpc,
+  profileViews,
+} from "../shared/profiler";
+import type {
+  ProfileConsentInput,
+  ProfileDeleteDataInput,
+  ProfileScope,
+  ProfileSnapshot,
+  ProfileTaskLabelInput,
+  ProfileView,
+  WasteFinding,
+} from "../shared/profiler";
+
+type ClientProfileRow = ProfileSnapshot["rows"][number];
+type ClientTurnConsumption = NonNullable<ProfileSnapshot["consumption"]>["byTurn"][number];
+import { speedRpc } from "../shared/speed";
 import { formatHkt } from "../shared/usage";
 import { PopoverContainer } from "./popover";
+import {
+  adaptContextToProfileSnapshot,
+  isLegacyContextBreakdown,
+  isNativeProfileSnapshot,
+} from "./profiler-adapter";
+import { ProfilerAutomationView } from "./profiler-automation";
+import { BadgeTag, DiagnosticBanners, coverageText } from "./profiler-components";
+import { ProfilerConsumptionView } from "./profiler-consumption";
+import { ProfilerContextView } from "./profiler-context";
+import { ProfilerOverviewView } from "./profiler-overview";
+import { ProfilerWasteView } from "./profiler-waste";
 
-function useContextBreakdown(agentId: string, hostId: string) {
+function useContextBreakdown(agentId: string, hostId: string, enabled = true) {
   const read = useRpc(contextBreakdownRpc);
   return useQuery({
     queryKey: ["token-context", hostId, agentId],
-    queryFn: () => read({ agentId }),
-    enabled: Boolean(agentId), staleTime: 10_000, refetchInterval: 15_000, retry: false,
+    queryFn: ({ signal }) => {
+      if (signal?.aborted) throw new Error("Cancelled");
+      return read({ agentId });
+    },
+    enabled: Boolean(agentId) && enabled,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
+    retry: false,
+  });
+}
+
+function useSpeedFallback(agentId: string, hostId: string, enabled: boolean) {
+  const read = useRpc(speedRpc);
+  return useQuery({
+    queryKey: ["token-speed", hostId, agentId],
+    queryFn: ({ signal }) => {
+      if (signal?.aborted) throw new Error("Cancelled");
+      return read({ agentId });
+    },
+    enabled: Boolean(agentId) && enabled,
+    staleTime: 5_000,
+    retry: false,
   });
 }
 
@@ -25,193 +78,641 @@ export function ContextIcon(props: PluginButtonIconProps & { onLabel(label: stri
   return <Text style={{ color: props.color, fontSize: props.size }} accessibilityLabel="Context window breakdown">▦</Text>;
 }
 
-function PartRow({ part, theme }: { part: ContextBreakdown["parts"][number]; theme: PluginButtonContentProps["theme"] }) {
-  const share = part.sharePct;
-  const color = share !== null && share >= 50 ? theme.colors.statusWarning : theme.colors.accent;
-  return (
-    <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{contextPartLabels[part.part]}</Text>
-        <Text style={{ color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-          {share === null ? "—" : `${share.toFixed(1)}%`}
-        </Text>
-      </View>
-      <View accessibilityRole="progressbar" accessibilityLabel={`${contextPartLabels[part.part]} share`}
-        accessibilityValue={share === null ? { text: "No content" } : { min: 0, max: 100, now: share, text: `${share.toFixed(1)}% of context` }}
-        style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
-        {share === null || share <= 0 ? null : <View style={{ height: 6, width: `${share}%`, backgroundColor: color }} />}
-      </View>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        ~{part.tokens.toLocaleString("en-US")} tokens · {part.items} item{part.items === 1 ? "" : "s"}{part.inputTokens !== null && part.outputTokens !== null
-          ? ` · in ~${part.inputTokens.toLocaleString("en-US")} / out ~${part.outputTokens.toLocaleString("en-US")}` : ""}
-      </Text>
-    </View>
-  );
-}
+const VIEW_TABS: Array<{ id: ProfileView; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "context", label: "Context" },
+  { id: "consumption", label: "Consumption" },
+  { id: "waste", label: "Waste" },
+  { id: "automation", label: "Automation" },
+];
 
-const MAX_VISIBLE_SKILLS = 8;
-
-function skillRowSubtitle(skill: ContextBreakdown["skills"][number]): string {
-  const parts = [`${skill.reads} read${skill.reads === 1 ? "" : "s"}`];
-  if (skill.unmeasuredReads > 0 && skill.unmeasuredReads < skill.reads) {
-    parts.push(`${skill.unmeasuredReads} without text`);
+function mergeProfilePages(
+  base: ProfileSnapshot | null,
+  extraTurns: ClientTurnConsumption[],
+  extraRows: ClientProfileRow[]
+): ProfileSnapshot | null {
+  if (!base) return null;
+  if (extraTurns.length === 0 && extraRows.length === 0) return base;
+  const seenTurnIds = new Set<string>();
+  const turns: ClientTurnConsumption[] = [];
+  for (const turn of [...(base.consumption?.byTurn ?? []), ...extraTurns]) {
+    const key = turn.turnId ?? `${turn.label}:${turn.startedAt ?? ""}`;
+    if (seenTurnIds.has(key)) continue;
+    seenTurnIds.add(key);
+    turns.push(turn);
   }
-  if (skill.signals.toolCall) parts.push("tool call");
-  if (skill.signals.slashMention) parts.push("/mention");
-  return parts.join(" · ");
-}
-
-function skillContentSummary(data: ContextBreakdown): string {
-  const readsLabel = `${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`;
-  if (data.skillContentTokens === null) {
-    return `Unavailable · ${readsLabel} (no returned text)`;
+  const seenRows = new Set<string>();
+  const rows: ClientProfileRow[] = [];
+  for (const row of [...base.rows, ...extraRows]) {
+    const key =
+      row.kind === "span"
+        ? `span:${row.span.id}`
+        : row.kind === "turn"
+          ? `turn:${row.turn.turnId ?? row.turn.label}`
+          : row.kind === "finding"
+            ? `finding:${row.finding.id}`
+            : `rec:${row.recommendation.id}`;
+    if (seenRows.has(key)) continue;
+    seenRows.add(key);
+    rows.push(row);
   }
-  const suffix = data.unmeasuredSkillReads > 0 ? ` (${data.unmeasuredSkillReads} without text)` : "";
-  return `~${data.skillContentTokens.toLocaleString("en-US")} tokens · ${readsLabel}${suffix}`;
+  return {
+    ...base,
+    consumption: base.consumption ? { ...base.consumption, byTurn: turns } : undefined,
+    rows,
+  };
 }
 
-function SkillsSection({ data, theme }: { data: ContextBreakdown; theme: PluginButtonContentProps["theme"] }) {
-  const [expanded, setExpanded] = useState(false);
-  const used = data.skills.filter((skill) => skill.used);
-  const loadedCount = data.loadedSkillsCount;
-  const hasMetadata = data.skillsAvailable && data.skillMetadataTokens !== null;
-  if (data.usedSkillsCount === 0 && (!hasMetadata || (loadedCount ?? 0) === 0)) return null;
-  const canToggle = used.length > MAX_VISIBLE_SKILLS;
-  const visible = expanded || !canToggle ? used : used.slice(0, MAX_VISIBLE_SKILLS);
-  const hiddenByCap = Math.max(0, data.usedSkillsCount - used.length);
-  return (
-    <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "baseline", gap: 12 }}>
-        <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Skills</Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-          {hasMetadata && loadedCount !== null
-            ? `${data.usedSkillsCount} of ${loadedCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`
-            : `${data.usedSkillsCount} used · ${data.skillReads} read${data.skillReads === 1 ? "" : "s"}`}
-        </Text>
-      </View>
-      <View style={{ padding: 10, borderRadius: 8, backgroundColor: theme.colors.surface1, gap: 4 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>SKILL.md content</Text>
-          <Text style={{ color: data.skillContentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
-            {skillContentSummary(data)}
-          </Text>
-        </View>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Loaded metadata</Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"], textAlign: "right", flexShrink: 1 }}>
-            {hasMetadata && data.skillMetadataTokens !== null
-              ? `~${data.skillMetadataTokens.toLocaleString("en-US")} tokens (${loadedCount ?? 0} loaded${data.usedSkillsCount > 0 && data.usedSkillMetadataTokens !== null ? `, ~${data.usedSkillMetadataTokens.toLocaleString("en-US")} used` : ""})`
-              : "Unavailable"}
-          </Text>
-        </View>
-      </View>
-      {visible.map((skill) => <View key={skill.name} style={{ gap: 2 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foreground, flex: 1 }} numberOfLines={1}>{skill.name}</Text>
-          <Text style={{ color: skill.contentTokens === null ? theme.colors.foregroundMuted : theme.colors.foreground, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-            {skill.contentTokens === null
-              ? "Content unavailable"
-              : `~${skill.contentTokens.toLocaleString("en-US")}${skill.unmeasuredReads > 0 ? "+" : ""}`}
-          </Text>
-        </View>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }} numberOfLines={1}>
-            {skillRowSubtitle(skill)}
-          </Text>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
-            {skill.metadataTokens !== null ? `meta ~${skill.metadataTokens.toLocaleString("en-US")}` : "meta unavailable"}
-          </Text>
-        </View>
-      </View>)}
-      {canToggle ? <Pressable accessibilityRole="button"
-        accessibilityLabel={expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
-        onPress={() => setExpanded((prev) => !prev)}
-        style={{ minHeight: 44, paddingHorizontal: 10, justifyContent: "center", alignItems: "center", borderRadius: 6, backgroundColor: theme.colors.surface2 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
-          {expanded ? "Show fewer skills" : hiddenByCap > 0 ? `Show all ${used.length} listed skills` : `Show all ${used.length} skills`}
-        </Text>
-      </Pressable> : null}
-      {hiddenByCap > 0 ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-        Showing {visible.length} of {data.usedSkillsCount} used skills ({used.length} listed; totals include all {data.usedSkillsCount}).
-      </Text> : null}
-    </View>
-  );
-}
+type CachedProfileEntry = {
+  key: string;
+  snapshot: ProfileSnapshot;
+};
 
-export function ContextPopover({ theme, layout, host, embedded = false, ...context }: PluginButtonContentProps & { embedded?: boolean }) {
-  const agentId = context.context === "agent" ? context.agentId : "";
-  const { data, isPending, isFetching, isError, refetch } = useContextBreakdown(agentId, host.id);
-  const used = data?.usedTokens ?? null;
-  const max = data?.maxTokens ?? null;
-  const authoritative = used !== null && max !== null && max > 0;
-  const usedPct = authoritative ? Math.min(100, used / max * 100) : null;
-  // Residual closes the arithmetic: visible parts + this = reported window use.
-  const overhead = data?.overheadTokens ?? null;
-  const overheadPct = authoritative && overhead !== null ? Math.min(100, overhead / max! * 100) : null;
+type ScopedSpansCache = {
+  key: string;
+  snapshotId: string;
+  compactionsCount: number;
+  rows: ClientProfileRow[];
+};
+
+const EMPTY_SPANS_CACHE: ScopedSpansCache = {
+  key: "",
+  snapshotId: "",
+  compactionsCount: -1,
+  rows: [],
+};
+
+function ProfilerBody({
+  agentId,
+  theme,
+  layout,
+  host,
+}: {
+  agentId: string;
+  theme: PluginButtonContentProps["theme"];
+  layout: PluginButtonContentProps["layout"];
+  host: PluginButtonContentProps["host"];
+}) {
+  const providerSelection = useAgent(agentId, (agent) => agent.provider);
+  const modelSelection = useAgent(agentId, (agent) => agent.model);
+  const turnSignal = useAgent(agentId, (agent) => `${agent.status}:${agent.lastActivityAt}`);
+
+  const [rawTrackedAgent, setTrackedAgent] = useState(agentId);
+  const [rawView, setView] = useState<ProfileView | null>(null);
+  const [rawScope, setScope] = useState<ProfileScope>("current_segment");
+  const [rawSelectedModel, setSelectedModel] = useState<string | null>(null);
+  const [rawSelectedTurnId, setSelectedTurnId] = useState<string | null>(null);
+  const [rawExpandedFindingId, setExpandedFindingId] = useState<string | null>(null);
+  const [rawCursor, setCursor] = useState<string | null>(null);
+  const [rawExtraTurns, setExtraTurns] = useState<ClientTurnConsumption[]>([]);
+  const [rawExtraRows, setExtraRows] = useState<ClientProfileRow[]>([]);
+  const [rawPrevTurnSignal, setPrevTurnSignal] = useState<string | null>(null);
+  const [rawActionPending, setActionPending] = useState(false);
+  const [rawActionMessage, setActionMessage] = useState<string | null>(null);
+  const [rawActionError, setActionError] = useState<string | null>(null);
+  const [rawCachedEntry, setCachedEntry] = useState<CachedProfileEntry | null>(null);
+  const [rawKnownSpans, setKnownSpans] = useState<ScopedSpansCache>(EMPTY_SPANS_CACHE);
+
+  const trackedAgent = typeof rawTrackedAgent === "string" ? rawTrackedAgent : agentId;
+  const scope: ProfileScope = rawScope === "scanned_history" ? "scanned_history" : "current_segment";
+  const selectedModel = typeof rawSelectedModel === "string" ? rawSelectedModel : null;
+  const selectedTurnId = typeof rawSelectedTurnId === "string" ? rawSelectedTurnId : null;
+  const expandedFindingId = typeof rawExpandedFindingId === "string" ? rawExpandedFindingId : null;
+  const cursor = typeof rawCursor === "string" ? rawCursor : null;
+  const extraTurns = Array.isArray(rawExtraTurns) ? rawExtraTurns : [];
+  const extraRows = Array.isArray(rawExtraRows) ? rawExtraRows : [];
+  const prevTurnSignal = typeof rawPrevTurnSignal === "string" ? rawPrevTurnSignal : null;
+  const actionPending = typeof rawActionPending === "boolean" ? rawActionPending : false;
+  const actionMessage = typeof rawActionMessage === "string" ? rawActionMessage : null;
+  const actionError = typeof rawActionError === "string" ? rawActionError : null;
+
+  const readProfile = useRpc(profileRpc);
+  const cancelProfile = useRpc(profileCancelRpc);
+  const setConsentRpc = useRpc(profileConsentRpc);
+  const setTaskLabelRpc = useRpc(profileTaskLabelRpc);
+  const deleteDataRpc = useRpc(profileDeleteDataRpc);
+
+  const requestedView: ProfileView =
+    typeof rawView === "string" && (profileViews as readonly string[]).includes(rawView)
+      ? rawView
+      : "overview";
+  const queryScopeKey = `${agentId}|${requestedView}|${scope}|${selectedModel ?? ""}|${selectedTurnId ?? ""}`;
+  const spansScopeKey = `${agentId}|${scope}|${selectedModel ?? ""}|${selectedTurnId ?? ""}`;
+
+  const cachedNative =
+    rawCachedEntry &&
+    typeof rawCachedEntry === "object" &&
+    rawCachedEntry.key === queryScopeKey &&
+    isNativeProfileSnapshot(rawCachedEntry.snapshot) &&
+    rawCachedEntry.snapshot.agentId === agentId
+      ? rawCachedEntry.snapshot
+      : null;
+
+  const profileQuery = useQuery({
+    queryKey: ["token-profiler", host.id, agentId, requestedView, scope, selectedModel, selectedTurnId, cursor],
+    queryFn: async ({ signal }) => {
+      if (signal?.aborted) throw new Error("Cancelled");
+      const requestKey = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+      const cancel = () => { void cancelProfile({ agentId, requestKey }).catch(() => {}); };
+      signal?.addEventListener?.("abort", cancel, { once: true });
+      try {
+        const result = await readProfile({
+          agentId, requestKey, view: requestedView, scope,
+          model: selectedModel ?? undefined,
+          turnId: selectedTurnId ?? undefined,
+          cursor: cursor ?? undefined,
+          pageSize: PROFILE_DEFAULT_PAGE_SIZE,
+        });
+        if (signal?.aborted) throw new Error("Cancelled");
+        return result;
+      } finally {
+        signal?.removeEventListener?.("abort", cancel);
+      }
+    },
+    enabled: Boolean(agentId),
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  // Guard against stale responses from a different agent, scope, view, or filter.
+  const freshNativeSnapshot =
+    isNativeProfileSnapshot(profileQuery.data) &&
+    profileQuery.data.agentId === agentId &&
+    profileQuery.data.view === requestedView &&
+    profileQuery.data.scope === scope
+      ? profileQuery.data
+      : null;
+  const nativeSnapshot = freshNativeSnapshot ?? cachedNative;
+  const hasNativeProfile = nativeSnapshot !== null;
+  // Wait for initial query settlement unless profileRpc errored/returned non-native data.
+  const shouldFallback = !hasNativeProfile && !profileQuery.isPending;
+
+  const legacyContextQuery = useContextBreakdown(agentId, host.id, shouldFallback);
+  const speedQuery = useSpeedFallback(agentId, host.id, shouldFallback);
+
+  const legacyBreakdown = isLegacyContextBreakdown(legacyContextQuery.data) ? legacyContextQuery.data : null;
+  const legacySpeed =
+    speedQuery.data && typeof (speedQuery.data as { status?: unknown }).status === "string"
+      ? speedQuery.data
+      : null;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (cancelled || !freshNativeSnapshot || freshNativeSnapshot.agentId !== agentId) return;
+    setCachedEntry({ key: queryScopeKey, snapshot: freshNativeSnapshot });
+
+    const spanRows = freshNativeSnapshot.rows.filter((row) => row.kind === "span");
+    const nextCompactions = freshNativeSnapshot.coverage.compactionsCount;
+    setKnownSpans((prev) => {
+      const prevValid = prev && typeof prev === "object" && Array.isArray(prev.rows) ? prev : EMPTY_SPANS_CACHE;
+      // Clear cached spans immediately if scope/filter/compaction changed.
+      const sameScopeAndCompaction =
+        prevValid.key === spansScopeKey &&
+        (prevValid.compactionsCount === -1 || prevValid.compactionsCount === nextCompactions);
+
+      if (freshNativeSnapshot.view === "context") {
+        if (!cursor || !sameScopeAndCompaction || prevValid.snapshotId !== freshNativeSnapshot.snapshotId) {
+          return {
+            key: spansScopeKey,
+            snapshotId: freshNativeSnapshot.snapshotId,
+            compactionsCount: nextCompactions,
+            rows: spanRows,
+          };
+        }
+        const seen = new Set(prevValid.rows.map((r) => (r.kind === "span" ? r.span.id : "")));
+        const additions = spanRows.filter((r) => r.kind === "span" && !seen.has(r.span.id));
+        return additions.length > 0
+          ? { ...prevValid, rows: [...prevValid.rows, ...additions] }
+          : prevValid;
+      }
+
+      if (!sameScopeAndCompaction) {
+        return EMPTY_SPANS_CACHE;
+      }
+      if (spanRows.length > 0 && prevValid.snapshotId === freshNativeSnapshot.snapshotId) {
+        const seen = new Set(prevValid.rows.map((r) => (r.kind === "span" ? r.span.id : "")));
+        const additions = spanRows.filter((r) => r.kind === "span" && !seen.has(r.span.id));
+        return additions.length > 0
+          ? { ...prevValid, rows: [...prevValid.rows, ...additions] }
+          : prevValid;
+      }
+      return prevValid;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [freshNativeSnapshot, agentId, queryScopeKey, spansScopeKey, cursor]);
+
+  // Reset all drill-downs when switching agents.
+  useEffect(() => {
+    if (trackedAgent !== agentId) {
+      setTrackedAgent(agentId);
+      setCachedEntry(null);
+      setKnownSpans(EMPTY_SPANS_CACHE);
+      setView(null);
+      setScope("current_segment");
+      setSelectedModel(null);
+      setSelectedTurnId(null);
+      setExpandedFindingId(null);
+      setCursor(null);
+      setExtraTurns([]);
+      setExtraRows([]);
+      setActionMessage(null);
+      setActionError(null);
+    }
+  }, [agentId, trackedAgent]);
+
+  // Append newly loaded cursor pages only for the active agent & snapshot.
+  useEffect(() => {
+    if (!cursor || !freshNativeSnapshot || freshNativeSnapshot.agentId !== agentId) return;
+    if (freshNativeSnapshot.consumption?.byTurn.length) {
+      setExtraTurns((prev) => [...(Array.isArray(prev) ? prev : []), ...freshNativeSnapshot.consumption!.byTurn]);
+    }
+    if (freshNativeSnapshot.rows.length) {
+      setExtraRows((prev) => [...(Array.isArray(prev) ? prev : []), ...freshNativeSnapshot.rows]);
+    }
+  }, [cursor, freshNativeSnapshot, agentId]);
+
+  // Refresh on turn completion while popover stays open, clearing prior segment span cache.
+  useEffect(() => {
+    if (!turnSignal) return;
+    if (prevTurnSignal !== null && prevTurnSignal !== turnSignal && !turnSignal.startsWith("running:")) {
+      setKnownSpans(EMPTY_SPANS_CACHE);
+      setCursor(null);
+      setExtraTurns([]);
+      setExtraRows([]);
+      void profileQuery.refetch();
+      if (!hasNativeProfile) {
+        void legacyContextQuery.refetch();
+        void speedQuery.refetch();
+      }
+    }
+    if (prevTurnSignal !== turnSignal) setPrevTurnSignal(turnSignal);
+  }, [turnSignal, prevTurnSignal, hasNativeProfile]);
+
+  const activeView: ProfileView =
+    typeof rawView === "string" && (profileViews as readonly string[]).includes(rawView)
+      ? rawView
+      : hasNativeProfile
+        ? "overview"
+        : "context";
+
+  const baseSnapshot: ProfileSnapshot | null = nativeSnapshot
+    ?? (legacyBreakdown || !profileQuery.isPending
+      ? adaptContextToProfileSnapshot({
+          agentId,
+          providerSelection: typeof providerSelection === "string" ? providerSelection : null,
+          model: typeof modelSelection === "string" ? modelSelection : null,
+          breakdown: legacyBreakdown,
+          speed: legacySpeed,
+          view: activeView,
+          scope,
+        })
+      : null);
+
+  const validKnownSpans =
+    rawKnownSpans &&
+    typeof rawKnownSpans === "object" &&
+    Array.isArray(rawKnownSpans.rows) &&
+    rawKnownSpans.key === spansScopeKey &&
+    (!baseSnapshot ||
+      rawKnownSpans.compactionsCount === -1 ||
+      rawKnownSpans.compactionsCount === baseSnapshot.coverage.compactionsCount)
+      ? rawKnownSpans.rows
+      : [];
+
+  const snapshot = mergeProfilePages(baseSnapshot, extraTurns, [...extraRows, ...validKnownSpans]);
+
+  const handleRefresh = () => {
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+    setKnownSpans(EMPTY_SPANS_CACHE);
+    void profileQuery.refetch();
+    if (!hasNativeProfile) {
+      void legacyContextQuery.refetch();
+      void speedQuery.refetch();
+    }
+  };
+
+  const handleSelectView = (nextView: ProfileView) => {
+    setView(nextView);
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+  };
+
+  const handleScopeChange = (nextScope: ProfileScope) => {
+    setScope(nextScope);
+    setKnownSpans(EMPTY_SPANS_CACHE);
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+  };
+
+  const handleModelSelect = (nextModel: string | null) => {
+    setSelectedModel(nextModel);
+    setSelectedTurnId(null);
+    setKnownSpans(EMPTY_SPANS_CACHE);
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+  };
+
+  const handleTurnSelect = (nextTurnId: string | null) => {
+    setSelectedTurnId(nextTurnId);
+    setKnownSpans(EMPTY_SPANS_CACHE);
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+  };
+
+  const handleInspectFinding = (finding: WasteFinding) => {
+    setExpandedFindingId(finding.id);
+    setView("waste");
+    setCursor(null);
+    setExtraTurns([]);
+    setExtraRows([]);
+  };
+
+  const handleSetConsent = async (input: ProfileConsentInput) => {
+    setActionPending(true);
+    setActionMessage(null);
+    setActionError(null);
+    try {
+      const res = await setConsentRpc(input);
+      if (input.optIn) {
+        setActionMessage(res.optInEnabled ? "Workspace opt-in enabled." : "Workspace persistence unavailable.");
+      } else {
+        setActionMessage(`Opted out and cleared ${res.deletedSummaries} saved summary record(s).`);
+      }
+      await profileQuery.refetch();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not update consent.");
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const handleSetTaskLabel = async (input: ProfileTaskLabelInput) => {
+    setActionPending(true);
+    setActionMessage(null);
+    setActionError(null);
+    try {
+      const res = await setTaskLabelRpc(input);
+      if (res.saved) {
+        setActionMessage(`Labeled task ${input.taskClass} (${input.workflowVersion}) as ${input.outcome}.`);
+      } else {
+        setActionError(res.reason ?? "Could not save task label.");
+      }
+      await profileQuery.refetch();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not save task label.");
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const handleDeleteData = async (input: ProfileDeleteDataInput) => {
+    setActionPending(true);
+    setActionMessage(null);
+    setActionError(null);
+    try {
+      const res = await deleteDataRpc(input);
+      setActionMessage(
+        res.deleted
+          ? `Cleared ${res.clearedRecords} saved record(s)${res.rotatedKey ? " and rotated key" : ""}.`
+          : "No stored summaries to delete."
+      );
+      await profileQuery.refetch();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not delete saved analysis.");
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const isPending = profileQuery.isPending && !snapshot;
+  const isFetching = profileQuery.isFetching || (!hasNativeProfile && legacyContextQuery.isFetching);
+  // Keep query errors visible even when a cached snapshot is displayed; only suppress profileQuery errors
+  // when fallback legacy data succeeded without a native snapshot.
+  const nativeRefreshFailed = hasNativeProfile && profileQuery.isError;
+  const fallbackFailed = !hasNativeProfile && legacyContextQuery.isError;
+  const isError = nativeRefreshFailed || fallbackFailed;
+  const readErrorMessage = (err: unknown): string | null => {
+    if (err instanceof Error && err.message) return err.message;
+    if (typeof err === "object" && err !== null && typeof (err as { message?: unknown }).message === "string") {
+      return (err as { message: string }).message;
+    }
+    return null;
+  };
+  const errorMessage =
+    nativeRefreshFailed
+      ? readErrorMessage(profileQuery.error)
+      : fallbackFailed
+        ? readErrorMessage(legacyContextQuery.error)
+        : null;
+  const isStale = Boolean(snapshot?.overview.window.stale || nativeRefreshFailed);
+
+  const displayModel = snapshot?.overview.model ?? (typeof modelSelection === "string" ? modelSelection : null);
+  const displaySource = snapshot
+    ? snapshot.capabilities.nativeUsage.source ?? snapshot.capabilities.timeline.source ?? "timeline"
+    : "timeline";
+  const displayCoverage = snapshot ? coverageText(snapshot.coverage.status) : "Unavailable";
+
   return (
-    <PopoverContainer compact={layout.compact} embedded={embedded}>
-      <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>Context</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>This chat · {host.label}</Text>
-      {isPending ? <Text style={{ color: theme.colors.foregroundMuted }}>Reading context…</Text> : null}
-      {isError ? <Text style={{ color: theme.colors.statusWarning }}>Could not refresh context. Try Refresh.</Text> : null}
-      {data ? <>
-        <View style={{ gap: 6 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>Window used</Text>
-            <Text style={{ color: theme.colors.foreground, fontVariant: ["tabular-nums"] }}>
-              {authoritative ? `${usedPct!.toFixed(1)}%` : `~${data.estimatedTokens.toLocaleString("en-US")} tokens`}
-            </Text>
+    <View style={{ gap: 10 }}>
+      {/* Header */}
+      <View style={{ gap: 4 }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          <Text style={{ color: theme.colors.foreground, fontWeight: "600", fontSize: 16 }}>Context</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
+            {isStale ? <BadgeTag text="Stale" tone="warning" theme={theme} /> : null}
+            {snapshot ? (
+              <BadgeTag
+                text={displayCoverage}
+                tone={snapshot.coverage.status === "complete" ? "success" : snapshot.coverage.status === "partial" ? "warning" : "neutral"}
+                theme={theme}
+              />
+            ) : null}
           </View>
-          {authoritative ? <>
-            <View accessibilityRole="progressbar" accessibilityLabel="Context window used"
-              accessibilityValue={{ min: 0, max: 100, now: usedPct!, text: `${usedPct!.toFixed(1)}% used` }}
-              style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
-              <View style={{ height: 6, width: `${usedPct!}%`,
-                backgroundColor: usedPct! >= 90 ? theme.colors.statusDanger : usedPct! >= 70 ? theme.colors.statusWarning : theme.colors.accent }} />
-            </View>
-            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-              {used!.toLocaleString("en-US")} / {max!.toLocaleString("en-US")} tokens · estimated parts below
-            </Text>
-          </> : <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            Provider did not report window usage; totals are estimated from visible timeline.
-          </Text>}
         </View>
-        <SkillsSection data={data} theme={theme} />
-        {data.parts.filter((row) => row.tokens > 0).map((row) => <PartRow key={row.part} part={row} theme={theme} />)}
-        {overhead !== null && overheadPct !== null ? <View style={{ gap: 6 }}>
-          <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 12 }}>
-            <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>System prompt & definitions</Text>
-            <Text style={{ color: theme.colors.foregroundMuted, fontVariant: ["tabular-nums"] }}>
-              {overheadPct.toFixed(1)}%
-            </Text>
-          </View>
-          <View accessibilityRole="progressbar" accessibilityLabel="System prompt and tool definition overhead"
-            accessibilityValue={{ min: 0, max: 100, now: overheadPct, text: `${overheadPct.toFixed(1)}% of context` }}
-            style={{ height: 6, borderRadius: 3, backgroundColor: theme.colors.surface2, overflow: "hidden" }}>
-            {overheadPct <= 0 ? null : <View style={{ height: 6, width: `${overheadPct}%`, backgroundColor: theme.colors.statusWarning }} />}
-          </View>
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-            ~{overhead.toLocaleString("en-US")} tokens · reported use minus visible estimate
-          </Text>
-        </View> : null}
-        {data.truncated ? <Text style={{ color: theme.colors.statusWarning, fontSize: 12 }}>
-          Long chat: only the latest {data.itemCount} items were scanned, so part shares and earlier skill reads or invocations outside this window are omitted.
-        </Text> : null}
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-          Estimates from visible chat text (~4 chars/token; part rows cap each item at 20,000 chars). MCP calls are split out by the mcp__ tool-name prefix.
-          Skill content reflects SKILL.md read outputs observed in scanned history (not guaranteed still resident after compaction; marks content unavailable when omitted) and belongs to Tool calls or MCP tools without adding to totals—because skill reads use full observed output length, they can exceed capped part rows. Loaded skill metadata from commands() sits in System prompt & definitions (neither is double-counted).
-          System prompt & definitions is reported window use minus the visible estimate, so visible parts plus this row equal the reported total.
+          This chat · {host.label}
+          {displayModel ? ` · ${displayModel}` : ""}
         </Text>
-      </> : null}
+        <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+          Scope: {scope === "current_segment" ? "Current segment" : "Scanned history"} · Source: {displaySource} · Coverage: {displayCoverage}
+        </Text>
+      </View>
+
+      {/* Scrollable view selector under header */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        accessibilityRole="tablist"
+        accessibilityLabel="Profiler views"
+        contentContainerStyle={{ gap: 6 }}
+      >
+        {VIEW_TABS.map((tab) => {
+          const selected = activeView === tab.id;
+          return (
+            <Pressable
+              key={tab.id}
+              accessibilityRole="tab"
+              accessibilityLabel={`${tab.label} view`}
+              accessibilityState={{ selected }}
+              aria-selected={selected}
+              onPress={() => handleSelectView(tab.id)}
+              style={{
+                minHeight: 44,
+                paddingHorizontal: 10,
+                borderRadius: 6,
+                borderWidth: 1,
+                borderColor: selected ? theme.colors.accent : theme.colors.border,
+                backgroundColor: selected ? theme.colors.accent : theme.colors.surface2,
+                justifyContent: "center",
+                alignItems: "center",
+              }}
+            >
+              <Text
+                style={{
+                  color: selected ? theme.colors.accentForeground : theme.colors.foreground,
+                  fontSize: 12,
+                  fontWeight: "600",
+                }}
+              >
+                {tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      <DiagnosticBanners snapshot={snapshot} isPending={isPending} isError={isError} errorMessage={errorMessage} theme={theme} />
+
+      {activeView === "overview" && snapshot ? (
+        <ProfilerOverviewView
+          snapshot={snapshot}
+          compact={layout.compact}
+          onSelectView={handleSelectView}
+          onInspectFinding={handleInspectFinding}
+          theme={theme}
+        />
+      ) : null}
+
+      {activeView === "context" ? (
+        <ProfilerContextView
+          snapshot={snapshot}
+          isLoading={profileQuery.isFetching}
+          legacyBreakdown={legacyBreakdown}
+          isNativeProfile={hasNativeProfile}
+          scope={scope}
+          onScopeChange={handleScopeChange}
+          onLoadMore={
+            snapshot?.nextCursor
+              ? () => {
+                  setCursor(snapshot.nextCursor);
+                }
+              : undefined
+          }
+          isLoadingMore={Boolean(cursor) && profileQuery.isFetching}
+          compact={layout.compact}
+          theme={theme}
+        />
+      ) : null}
+
+      {activeView === "consumption" ? (
+        <ProfilerConsumptionView
+          snapshot={snapshot}
+          isLoading={profileQuery.isFetching}
+          selectedModel={selectedModel}
+          onSelectModel={handleModelSelect}
+          selectedTurnId={selectedTurnId}
+          onSelectTurn={handleTurnSelect}
+          onLoadMore={
+            snapshot?.nextCursor
+              ? () => {
+                  setCursor(snapshot.nextCursor);
+                }
+              : undefined
+          }
+          isLoadingMore={Boolean(cursor) && profileQuery.isFetching}
+          compact={layout.compact}
+          theme={theme}
+        />
+      ) : null}
+
+      {activeView === "waste" ? (
+        <ProfilerWasteView
+          key={`${agentId}:${scope}`}
+          snapshot={snapshot}
+          isLoading={profileQuery.isFetching}
+          expandedFindingId={expandedFindingId}
+          onToggleFinding={setExpandedFindingId}
+          compact={layout.compact}
+          theme={theme}
+        />
+      ) : null}
+
+      {activeView === "automation" ? (
+        <ProfilerAutomationView
+          agentId={agentId}
+          snapshot={snapshot}
+          isLoading={profileQuery.isFetching}
+          onSetConsent={hasNativeProfile ? handleSetConsent : undefined}
+          onSetTaskLabel={hasNativeProfile ? handleSetTaskLabel : undefined}
+          onDeleteData={hasNativeProfile ? handleDeleteData : undefined}
+          actionPending={actionPending}
+          actionMessage={actionMessage}
+          actionError={actionError}
+          compact={layout.compact}
+          theme={theme}
+        />
+      ) : null}
+
+      {/* Footer: UTC+8 timestamp & Refresh */}
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, flex: 1 }}>
-          {data ? `Updated ${formatHkt(data.fetchedAt)}` : "Breakdown by content part"}
+          {snapshot
+            ? `Updated ${formatHkt(snapshot.asOf)}`
+            : legacyBreakdown
+              ? `Updated ${formatHkt(legacyBreakdown.fetchedAt)}`
+              : "Breakdown by content part"}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="Refresh context breakdown" disabled={isFetching}
-          onPress={() => { void refetch(); }} style={{ padding: 8, borderRadius: 6, backgroundColor: theme.colors.surface2 }}>
-          <Text style={{ color: theme.colors.foreground }}>{isFetching ? "Refreshing…" : "Refresh"}</Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Refresh context profiler"
+          disabled={isFetching}
+          onPress={handleRefresh}
+          style={{
+            minHeight: 44,
+            paddingHorizontal: 10,
+            justifyContent: "center",
+            borderRadius: 6,
+            backgroundColor: theme.colors.surface2,
+          }}
+        >
+          <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
+            {isFetching ? "Refreshing…" : "Refresh"}
+          </Text>
         </Pressable>
       </View>
+    </View>
+  );
+}
+
+export function ContextPopover({
+  theme,
+  layout,
+  host,
+  embedded = false,
+  ...context
+}: PluginButtonContentProps & { embedded?: boolean }) {
+  const agentId = context.context === "agent" ? context.agentId : "";
+  return (
+    <PopoverContainer compact={layout.compact} embedded={embedded}>
+      <ProfilerBody key={agentId} agentId={agentId} theme={theme} layout={layout} host={host} />
     </PopoverContainer>
   );
 }

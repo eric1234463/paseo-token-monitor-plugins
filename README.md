@@ -19,9 +19,7 @@ Limits popover:
 
 ![Limits popover](assets/limits.png)
 
-Context popover:
-
-![Context popover](assets/context.png)
+[Context & Token Profiler specification](docs/context-token-profiler.md)
 
 Cache popover:
 
@@ -36,11 +34,12 @@ Cache popover:
 | `Cache 4:32` | Prompt cache ratio of this chat, with a freshness countdown (5-minute idle TTL heuristic). |
 | `Ctx ~62.9K` | How much of this chat's context window is used. Click for a breakdown by message type and per-skill usage. |
 
-Clicking the Context pill opens the context breakdown popover:
+Open **Context** on desktop or **Usage → Context** in compact mode. The profiler opens on **Overview**, which separates window occupancy, recent output and native session output. Use Refresh after a turn.
 
-- **Message-type parts & overhead**: estimates visible timeline parts (~4 chars/token, capped at 20,000 chars per item), splits out `mcp__` tools, and shows `System prompt & definitions` as reported window use minus the visible estimate.
-- **Skill token breakdown**: detects successful canonical `read`/`read_file` tool calls for `.../<skill>/SKILL.md` directly from the scanned timeline (no filesystem reads; failed, canceled, or running reads are excluded, while repeated or partial reads count as observed; completed reads without returned text still count as reads and mark content unavailable rather than zero) and preserves tool-call and `/mention` invocation signals. Works even when the provider does not expose `commands()`.
-- **Separated totals without double counting**: keeps `SKILL.md` content tokens (from full observed returned text at ~4 chars/token without the 20,000-char part cap; already attributed to **Tool calls** or **MCP tools** and not additive—because skill reads are uncapped, they can exceed capped category totals) separate from loaded skill metadata (`commands()` names and descriptions, already inside **System prompt & definitions**), and bounds listed rows (`30` via RPC, `8` initially in the popover) while keeping distinct totals across all observed skills. Counts reflect reads and invocations observed in scanned timeline history (up to the latest 1,000 items), not guaranteed current residency after compaction.
+- **Context** splits the visible timeline into model-generated text and arguments, returned data, user input and attributable instructions. Switch between the latest segment and scanned history (up to 1,000 items). Estimates use four UTF-16 code units per token. Available commands do not establish prompt residency.
+- **Consumption** shows provider counters and source coverage. Cache reads are already included in total input. Reasoning may overlap output. Unknown values and partial subtotals must be interpreted separately from observed zeros.
+- **Waste** ranks candidates such as repeated reads and large results. Open evidence to inspect contributing events. Overlap counts once in the headline. Affected volume is not a prediction of savings.
+- **Automation** finds repeated read sequences locally. Opt in per workspace to compare sessions and label attempts by workload, workflow version and outcome. Use anonymous labels. Summaries use a rolling 30-day window in the host's private profiler cache. Opting out removes saved workspace summaries. Suggestions never execute commands.
 
 Clicking the limits pill opens the usage popover: usage bars, extra provider
 windows, and a **Copy resume prompt** button. Missing data shows `Not provided`,
