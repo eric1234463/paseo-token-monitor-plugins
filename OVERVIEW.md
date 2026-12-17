@@ -18,9 +18,9 @@ The Context pill separates reported capacity and output from estimated timeline 
 
 ## Token history
 
-Provider tabs for Codex, Claude, Grok, Devin, and Antigravity show model totals grouped by provider and model, with input, cache input, total input, and output. Input excludes cache reads; total input is input plus cache reads.
+The **Token usage** sidebar merges all supported providers (Codex, Claude, Grok, Devin, Antigravity, and Pi) into a single unified view rather than per-provider tabs. It surfaces efficiency KPIs (total burn, cache hit ratio, fresh uncached burn, and output yield with health ratings), a single horizontal stacked bar grouped by provider hue and model shades, automated day-to-day insights, and a sortable model breakdown. Input excludes cache reads; total input is input plus cache reads.
 
-The date range is shared across tabs and defaults to the last 7 days in HKT (UTC+8), with daily, monthly, and custom From and To range options. The 7-day and monthly views include a daily stacked bar chart of input, cache input, and output for the selected provider. Each day total is total input plus output.
+The date range defaults to the last 7 days in HKT (UTC+8), with daily, monthly, and custom From and To range options. Multi-day ranges include a unified daily stacked bar chart with **By provider** and **Cache vs fresh** modes plus an active-day average indicator. Each day total is total input plus output.
 
 ## Data access and limits
 

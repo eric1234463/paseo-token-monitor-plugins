@@ -3,7 +3,16 @@ const assert = require("node:assert/strict");
 const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { dateBounds, periodRange, dailySeries } = require("../.test-build/shared/history.js");
+const {
+  dateBounds,
+  periodRange,
+  dailySeries,
+  unifiedDailySeries,
+  summarizeHistory,
+  assessCacheHealth,
+  assessBurnEfficiency,
+  assessOutputYield,
+} = require("../.test-build/shared/history.js");
 const { antigravityParser, claudeRecord, codexParser, grokRecords, piRecord, aggregateHistory, aggregateDailyHistory, createHistoryReader } = require("../.test-build/server/history.js");
 
 const claude = (id, at, output = 10, model = "claude-sonnet") => ({
@@ -310,4 +319,80 @@ test("Pi history reader scans nested session JSONL files", async () => {
     assert.deepEqual(report.rows, [{ provider: "pi", model: "gemini-4-neon", input: 200, cacheInput: 300, totalInput: 500, output: 50 }]);
     assert.deepEqual(report.days, [{ provider: "pi", date: "2026-09-30", input: 200, cacheInput: 300, totalInput: 500, output: 50, totalTokens: 550 }]);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("summarizeHistory merges all providers, groups segments by provider, and computes cache & burn efficiency", () => {
+  const report = {
+    rows: [
+      { provider: "claude", model: "claude-sonnet", input: 100, cacheInput: 900, totalInput: 1000, output: 100 },
+      { provider: "claude", model: "claude-haiku", input: 50, cacheInput: 150, totalInput: 200, output: 50 },
+      { provider: "codex", model: "gpt-5", input: 400, cacheInput: 100, totalInput: 500, output: 50 },
+    ],
+    days: [
+      { provider: "claude", date: "2026-09-29", input: 100, cacheInput: 900, totalInput: 1000, output: 100, totalTokens: 1100 },
+      { provider: "claude", date: "2026-09-30", input: 50, cacheInput: 150, totalInput: 200, output: 50, totalTokens: 250 },
+      { provider: "codex", date: "2026-09-29", input: 400, cacheInput: 100, totalInput: 500, output: 50, totalTokens: 550 },
+    ],
+    sources: [
+      { provider: "claude", status: "available", files: 2, message: "ok" },
+      { provider: "codex", status: "available", files: 1, message: "ok" },
+    ],
+  };
+
+  const summary = summarizeHistory(report, "2026-09-29", "2026-09-30");
+  assert.equal(summary.totalTokens, 1900);
+  assert.equal(summary.freshInput, 550);
+  assert.equal(summary.cacheInput, 1150);
+  assert.equal(summary.output, 200);
+  assert.equal(summary.providers.length, 2);
+  assert.equal(summary.providers[0].provider, "claude");
+  assert.equal(summary.providers[0].totalTokens, 1350);
+  assert.equal(summary.providers[1].provider, "codex");
+  // Segments stay contiguously grouped by provider (claude models first, then codex).
+  assert.deepEqual(summary.segments.map((s) => `${s.provider}:${s.model}`), [
+    "claude:claude-sonnet",
+    "claude:claude-haiku",
+    "codex:gpt-5",
+  ]);
+  // Overall cache hit: 1150 / 1700 = 67.65% -> Good
+  assert.equal(Math.round(summary.cacheHitPct), 68);
+  assert.equal(assessCacheHealth(summary.cacheHitPct).label, "Good");
+  // Fresh burn: ~32.4% -> Moderate
+  assert.equal(assessBurnEfficiency(summary.freshBurnPct).label, "Moderate");
+  // Output yield: 550 / 200 = 2.75 -> High yield
+  assert.equal(assessOutputYield(summary.freshInput, summary.output).label, "High yield");
+  // Should surface top burn driver, low-cache hotspot (codex at 20%), and peak day (2026-09-29 = 1650 vs 950 avg).
+  assert.deepEqual(summary.insights.map((i) => i.id), ["top-driver", "low-cache-hotspot", "peak-day"]);
+
+  // Filtering to claude isolates KPIs & models cleanly.
+  const claudeOnly = summarizeHistory(report, "2026-09-29", "2026-09-30", "claude");
+  assert.equal(claudeOnly.totalTokens, 1350);
+  assert.equal(claudeOnly.providers.length, 1);
+  assert.equal(Math.round(claudeOnly.cacheHitPct), 88);
+  assert.equal(assessCacheHealth(claudeOnly.cacheHitPct).label, "Excellent");
+});
+
+test("unifiedDailySeries merges daily provider stacks and preserves missing coverage", () => {
+  const days = [
+    { provider: "claude", date: "2026-09-29", input: 100, cacheInput: 300, totalInput: 400, output: 50, totalTokens: 450 },
+    { provider: "codex", date: "2026-09-29", input: 200, cacheInput: 100, totalInput: 300, output: 50, totalTokens: 350 },
+  ];
+  const sources = [
+    { provider: "claude", status: "available", files: 1, message: "ok" },
+    { provider: "codex", status: "available", files: 1, message: "ok" },
+  ];
+  const points = unifiedDailySeries(days, sources, "2026-09-29", "2026-09-30");
+  assert.equal(points.length, 2);
+  assert.equal(points[0].totalTokens, 800);
+  assert.deepEqual(points[0].byProvider, [
+    { provider: "claude", totalTokens: 450 },
+    { provider: "codex", totalTokens: 350 },
+  ]);
+  assert.equal(Math.round(points[0].cacheHitPct), 57);
+  assert.equal(points[1].totalTokens, 0);
+  assert.deepEqual(points[1].byProvider, []);
+
+  // When no sources are available, empty days remain null rather than misleading zeros.
+  const unavailable = unifiedDailySeries([], [{ provider: "claude", status: "missing", files: 0, message: "none" }], "2026-09-29", "2026-09-29");
+  assert.equal(unavailable[0].totalTokens, null);
 });

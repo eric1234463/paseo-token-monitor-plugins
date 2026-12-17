@@ -33,9 +33,11 @@ account limits and reset times. The plugin no longer issues STOP warnings.
 
 ## Token usage sidebar
 
-The **Token usage** sidebar page shows per-provider tabs with model totals: input, cache input, total input, and
-output. The default range is the last 7 days in HKT, with daily, monthly, and
-custom date ranges, and a daily stacked bar chart for 7-day and monthly views.
+The **Token usage** sidebar merges all providers into one unified efficiency dashboard with:
+- Efficiency KPIs (total burn, cache hit ratio, fresh uncached burn, and output yield) with health badges.
+- One horizontal stacked bar grouped by provider color family and model shades, with click-to-focus filtering.
+- Automated day-to-day insights (top burn driver, cache miss hotspot, peak burn day) and sortable model cards.
+- A unified multi-day stacked bar chart (**By provider** and **Cache vs fresh** modes) for 7-day, monthly, and custom HKT date ranges.
 
 ## Install
 
