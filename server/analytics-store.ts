@@ -738,14 +738,17 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     };
   };
 
-  // Serialize atomic renames as well as the state reads. A slow report publication
-  // must never overwrite a later completed change to the weekly opt-in.
-  let readinessTail = Promise.resolve();
-  const writeReadinessIndex = (conn: SqliteDatabase): Promise<void> => {
-    const write = readinessTail.then(() => publishReadinessIndex(conn));
-    readinessTail = write.catch(() => {});
-    return write;
+  // Keep Markdown, the index and the saved revision in the same publication.
+  // A failed write must not block subsequent controls or catch-up attempts.
+  let publicationTail = Promise.resolve();
+  const serializePublication = <T>(publish: () => Promise<T>): Promise<T> => {
+    const result = publicationTail.then(publish);
+    publicationTail = result.then(() => {}, () => {});
+    return result;
   };
+
+  const writeReadinessIndex = (conn: SqliteDatabase) =>
+    serializePublication(() => publishReadinessIndex(conn));
 
   const publishReadinessIndex = async (conn: SqliteDatabase): Promise<void> => {
     const ctrl = readControlRow(conn);
@@ -3002,7 +3005,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     };
   };
 
-  const saveWeeklyReport = async (
+  const publishWeeklyReport = async (
     weekId: string,
     markdown: string,
     meta: { sessionCount: number; turnCount: number; status: "ready" | "partial" | "empty" },
@@ -3011,6 +3014,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     if (!isValidWeekId(weekId)) throw new Error(`Invalid weekId: ${weekId}`);
     const conn = await ensureOpen(true);
     if (!conn) throw new Error(initError ?? "Analytics storage unavailable.");
+    if (!readControlRow(conn).consentGrantedAt) throw new Error("Recording consent is required to save a report.");
 
     const { startMs, endMs } = hktWeekBounds(weekId);
     const currentNow = now();
@@ -3036,6 +3040,10 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     await assertNotSymlink(reportsDir);
     await mkdir(reportsDir, { recursive: true, mode: 0o700 });
     await safeChmod(reportsDir, 0o700);
+    // Clear even an identical revision before touching Markdown. If either file
+    // fails to publish, catch-up must retry without waiting for unrelated usage.
+    const revisionKey = `week_saved_rev:${weekId}`;
+    conn.prepare("DELETE FROM schema_meta WHERE key = ?").run(revisionKey);
     await atomicWritePrivate(filePath, markdown);
 
     const sha256 = createHash("sha256").update(markdown).digest("hex");
@@ -3048,11 +3056,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       )
       .run(weekId, startMs, endMs, generatedAt, fileName, sha256, meta.sessionCount, meta.turnCount, meta.status);
 
-    // A saved revision means both the report and its index were published.
-    // Invalidate even an identical old revision so a failed write is retried.
-    const revisionKey = `week_saved_rev:${weekId}`;
-    conn.prepare("DELETE FROM schema_meta WHERE key = ?").run(revisionKey);
-    await writeReadinessIndex(conn);
+    await publishReadinessIndex(conn);
     conn.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)").run(revisionKey, revToStamp);
     return {
       weekId,
@@ -3067,6 +3071,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       status: meta.status,
     };
   };
+
+  const saveWeeklyReport = (...args: Parameters<typeof publishWeeklyReport>) =>
+    serializePublication(() => publishWeeklyReport(...args));
 
   const hasWeeklyReport = async (weekId: string): Promise<boolean> => {
     const conn = await ensureOpen(false);
@@ -3256,7 +3263,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
 
     if (conn && reportsReadable) {
       try {
-        await writeReadinessIndex(conn);
+        await publishReadinessIndex(conn);
       } catch (err) {
         errors.push(`Failed to update weekly readiness index (${sanitizeErrorText(err)}).`);
       }
@@ -3409,7 +3416,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     getWeekDataWatermark,
     readWeeklyReport,
     pruneRetention,
-    deleteAllData,
+    deleteAllData: () => serializePublication(deleteAllData),
     getStatus,
     close,
   };

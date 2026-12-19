@@ -256,3 +256,49 @@ test("weekly catchup repairs a missing readiness index without new data and then
   assert.equal(readIndex().latestContentSha256, saved.contentSha256);
   assert.equal(await c.checkWeeklyCatchup(), null);
 });
+
+test("overlapping same-revision reports recover when the second index rename fails", async t => {
+  const { store, readIndex, now } = await readyStore(t);
+  const c = createAnalyticsController(new AbortController().signal, { store, roots: {}, now, disableTimers: true });
+  t.after(() => c.stop());
+  const fs = require("node:fs/promises");
+  const rename = fs.rename;
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let writes = 0;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (to === store.paths.readinessPath) {
+      writes++;
+      if (writes === 1) {
+        blocked.resolve();
+        await release.promise;
+      } else if (writes === 2) throw new Error("index rename failed");
+    }
+    return rename(from, to);
+  });
+  const save = body => store.saveWeeklyReport("2026-W50", body, { sessionCount: 1, turnCount: 1, status: "ready" });
+  const first = save("report A");
+  await blocked.promise;
+  const second = assert.rejects(save("report B"), /index rename failed/);
+  // While A is waiting on the index, let B attempt to publish its distinct report.
+  await new Promise(resolve => setTimeout(resolve, 60));
+  release.resolve();
+  await Promise.all([first, second]);
+  const repair = await c.checkWeeklyCatchup();
+  assert.ok(repair, "failed second publication must invalidate the first saved revision");
+  assert.equal(readIndex().latestContentSha256, repair.contentSha256);
+  assert.equal(await c.checkWeeklyCatchup(), null);
+});
+
+test("queued weekly publication cannot restore a report after deletion revokes consent", async t => {
+  const { store, readIndex } = await readyStore(t);
+  const save = () => store.saveWeeklyReport("2026-W50", "report", { sessionCount: 1, turnCount: 1, status: "ready" });
+  const pending = save();
+  const deletion = store.deleteAllData();
+  const stale = assert.rejects(save(), /consent/);
+  const [report, deleted] = await Promise.all([pending, deletion, stale]);
+  assert.equal(deleted.ok, true);
+  assert.equal(require("node:fs").existsSync(report.filePath), false);
+  assert.equal(readIndex().readyForAiReview, false);
+  assert.equal(readIndex().latestWeekId, null);
+});
