@@ -302,3 +302,45 @@ test("queued weekly publication cannot restore a report after deletion revokes c
   assert.equal(readIndex().readyForAiReview, false);
   assert.equal(readIndex().latestWeekId, null);
 });
+
+test("another client enabling recording during cleanup cannot authorize queued pre-delete Markdown", async t => {
+  const { store, readIndex } = await readyStore(t);
+  const fs = require("node:fs/promises");
+  const rm = fs.rm;
+  const cleaning = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(fs, "rm", async (path, opts) => {
+    if (path === store.paths.readinessPath) {
+      cleaning.resolve();
+      await resume.promise;
+    }
+    return rm(path, opts);
+  });
+  const deletion = store.deleteAllData();
+  const stale = store.saveWeeklyReport("2026-W50", "old data", { sessionCount: 1, turnCount: 1, status: "ready" });
+  await cleaning.promise;
+  const grant = store.grantConsent(true);
+  await new Promise(resolve => setImmediate(resolve));
+  resume.resolve();
+  const rejected = assert.rejects(stale, /consent/i);
+  await Promise.all([deletion, grant, rejected]);
+  assert.equal(readIndex().consentGranted, true);
+  assert.equal(readIndex().latestWeekId, null);
+  assert.equal((await store.readWeeklyReport()).found, false);
+});
+
+test("re-enabling after the weekly query cannot restore data from a previous consent period", async t => {
+  const { store, readIndex, now } = await readyStore(t);
+  const c = createAnalyticsController(new AbortController().signal, { store, roots: {}, now, disableTimers: true });
+  t.after(() => c.stop());
+  const query = store.queryWeekData;
+  t.mock.method(store, "queryWeekData", async id => {
+    const data = await query(id);
+    await store.deleteAllData();
+    await store.grantConsent(true);
+    return data;
+  }, { times: 1 });
+  await assert.rejects(c.generateWeeklyReport("2026-W50"), /consent/i);
+  assert.equal(readIndex().latestWeekId, null);
+  assert.ok(await c.generateWeeklyReport("2026-W50"));
+});

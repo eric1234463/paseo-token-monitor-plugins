@@ -741,6 +741,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
   // Keep Markdown, the index and the saved revision in the same publication.
   // A failed write must not block subsequent controls or catch-up attempts.
   let publicationTail = Promise.resolve();
+  // A new opt-in can occur in the same millisecond as deletion. In-flight
+  // reports need a distinct identity for the consent under which they were read.
+  let consentPeriod = 0;
   const serializePublication = <T>(publish: () => Promise<T>): Promise<T> => {
     const result = publicationTail.then(publish);
     publicationTail = result.then(() => {}, () => {});
@@ -838,7 +841,10 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     }
   };
 
-  const grantConsent = async (weeklyEnabled = true): Promise<ControlStateRow> => {
+  const grantConsent = (weeklyEnabled = true) =>
+    serializePublication(() => applyConsent(weeklyEnabled));
+
+  const applyConsent = async (weeklyEnabled: boolean): Promise<ControlStateRow> => {
     const conn = await ensureOpen(true);
     if (!conn) throw new Error(initError ?? "Analytics storage unavailable.");
     const current = readControlRow(conn);
@@ -856,7 +862,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
            WHERE id = 1`,
         )
         .run(ts, weeklyEnabled ? 1 : 0);
-      await writeReadinessIndex(conn);
+      await publishReadinessIndex(conn);
       return readControlRow(conn);
     }
     const consentAt = current.consentGrantedAt ?? ts;
@@ -869,7 +875,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
          WHERE id = 1`,
       )
       .run(consentAt, ts, weeklyEnabled ? 1 : 0, nextCutoff);
-    await writeReadinessIndex(conn);
+    await publishReadinessIndex(conn);
     return readControlRow(conn);
   };
 
@@ -3072,8 +3078,16 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     };
   };
 
-  const saveWeeklyReport = (...args: Parameters<typeof publishWeeklyReport>) =>
-    serializePublication(() => publishWeeklyReport(...args));
+  const saveWeeklyReport = (
+    weekId: string,
+    markdown: string,
+    meta: Parameters<typeof publishWeeklyReport>[2],
+    expectedRevision?: string,
+    expectedPeriod = consentPeriod,
+  ) => serializePublication(() => {
+    if (expectedPeriod !== consentPeriod) throw new Error("Recording consent changed during report generation.");
+    return publishWeeklyReport(weekId, markdown, meta, expectedRevision);
+  });
 
   const hasWeeklyReport = async (weekId: string): Promise<boolean> => {
     const conn = await ensureOpen(false);
@@ -3096,14 +3110,14 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
 
   const getWeekDataWatermark = async (
     weekId: string,
-  ): Promise<{ fingerprint: string; savedFingerprint: string | null }> => {
+  ): Promise<{ fingerprint: string; savedFingerprint: string | null; consentPeriod: number }> => {
     const conn = await ensureOpen(false);
-    if (!conn) return { fingerprint: "0:0", savedFingerprint: null };
+    if (!conn) return { fingerprint: "0:0", savedFingerprint: null, consentPeriod };
     const fingerprint = getWeekRevisionSync(conn, weekId);
     const saved = conn
       .prepare("SELECT value FROM schema_meta WHERE key = ?")
       .get<{ value: string }>(`week_saved_rev:${weekId}`)?.value ?? null;
-    return { fingerprint, savedFingerprint: saved };
+    return { fingerprint, savedFingerprint: saved, consentPeriod };
   };
 
   const readWeeklyReport = async (weekId?: string): Promise<{ found: boolean; meta: WeeklyReportMeta | null; markdown: string | null }> => {
@@ -3225,6 +3239,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       }
     }
 
+    consentPeriod++;
     // Delete ONLY owned YYYY-Www.md weekly reports and latest.json; never touch other .md files.
     let reportsReadable = true;
     try {

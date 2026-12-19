@@ -197,7 +197,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
   const generateWeeklyReport = async (weekId: string): Promise<WeeklyReportMeta | null> => {
     if (!isValidWeekId(weekId)) throw new Error(`Invalid weekId: ${weekId}`);
     // Capture expected dirty revision BEFORE querying/building the report so mid-save edits are never masked.
-    const { fingerprint: preReadRevision } = await store.getWeekDataWatermark(weekId);
+    const { fingerprint: preReadRevision, consentPeriod } = await store.getWeekDataWatermark(weekId);
     const data = await store.queryWeekData(weekId);
     if (!data) return null;
     const built = buildWeeklyReport(data);
@@ -210,6 +210,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
         status: built.status,
       },
       preReadRevision,
+      consentPeriod,
     );
     await store.pruneRetention(now()).catch(() => {});
     return saved;
