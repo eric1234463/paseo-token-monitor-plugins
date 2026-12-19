@@ -60,6 +60,10 @@ Open **Token usage → Choose agent** in the sidebar, select a session and open 
 
 Open **Breakdown** for estimated token counts and shares of the visible text in the current session, largest category first. A partial scan is marked in the popover. The pill itself never reads the timeline.
 
+- **Skill activity** separates verified leading slash commands, successful Skill tool invocations and observed `SKILL.md` reads. A single run can produce all three. Load estimates cover the file text only and show `N/A` if any read lacks content. Use the sidebar for execution costs.
+- **Top 5 tools** ranks by calls across the scanned session, including MCP. Ties use estimated tokens, then name.
+- **MCP usage** shows the same MCP calls grouped by server, with estimates for arguments and results. These estimates can round or clip separately. Do not add them to category totals.
+
 On narrow screens, **Usage** opens Speed, Cache and Breakdown in one panel.
 Wide layouts show three separate pills. Paseo displays basic context usage. Use its native Usage view for
 account limits and reset times. The plugin no longer issues STOP warnings.

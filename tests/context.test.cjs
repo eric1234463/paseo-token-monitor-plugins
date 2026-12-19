@@ -6,6 +6,7 @@ const {
   contextPartOf,
   contextTextOf,
   contextToolSplit,
+  contextBreakdownRpc,
   aggregateContext,
   aggregateSkills,
   contextPillLabel,
@@ -18,6 +19,79 @@ const {
   MAX_SKILLS,
 } = require("../.test-build/shared/context.js");
 const { createContextReader } = require("../.test-build/server/context.js");
+
+async function sessionBreakdown(items, commands = []) {
+  const entries = items.map((item, i) => ({ seqStart: i, seqEnd: i, item }));
+  const ref = {
+    refresh: async () => {},
+    current: () => null,
+    commands: async () => ({ commands }),
+    timeline: { refetch: async ({ direction }) => direction === "tail"
+      ? { entries: entries.slice(1), hasOlder: true, startCursor: "before" }
+      : { entries: entries.slice(0, 2), hasOlder: false } },
+  };
+  const read = createContextReader(new AbortController().signal);
+  const result = await read({ agentId: "demo" }, { paseo: { agents: { ref: () => ref } } });
+  return contextBreakdownRpc.output.parse(result);
+}
+
+test("Breakdown ranks all tools by calls before limiting and groups named and structured MCP calls by server", async () => {
+  const call = (name, mcp, output = "") => ({ type: "tool_call", name, mcp, detail: { type: "unknown", output } });
+  const items = [
+    ...Array.from({ length: 12 }, (_, i) => call("expensive_" + i, undefined, "x".repeat(5000))),
+    ...Array.from({ length: 6 }, () => call("read")),
+    ...Array.from({ length: 4 }, () => call("lookup", { server: "wiki", tool: "lookup" })),
+    call("mcp__wiki__lookup"), call("mcp__wiki__search"),
+    call("lookup", { server: "db", tool: "lookup" }), call("mcp__db__lookup"),
+    call("mcp__other__ping"),
+  ];
+  const data = await sessionBreakdown(items);
+  assert.equal(data.itemCount, items.length);
+  assert.equal(data.topTools.length, 10);
+  assert.ok(data.topTools.every(row => row.name.startsWith("expensive_")));
+  assert.equal(data.activity.topCalls.length, 5);
+  assert.deepEqual(data.activity.topCalls.slice(0, 3).map(r => [r.name, r.calls]),
+    [["read", 6], ["mcp__wiki__lookup", 5], ["mcp__db__lookup", 2]]);
+  assert.deepEqual(data.activity.mcpServers.map(r => [r.name, r.calls]), [["wiki", 6], ["db", 2], ["other", 1]]);
+  const mcp = data.parts.find(r => r.part === "mcp");
+  assert.equal(mcp.items, 9);
+  assert.equal(mcp.tokens, data.activity.mcpServers.reduce((n, r) => n + r.tokens, 0));
+  assert.equal(data.estimatedTokens, data.parts.reduce((n, r) => n + r.tokens, 0));
+});
+
+test("Breakdown separates verified slash commands and Skill tool triggers from read-only loads and mentions", async () => {
+  const data = await sessionBreakdown([
+    { type: "user_message", text: "/audit check" },
+    { type: "user_message", text: "/audit again" },
+    { type: "user_message", text: "discuss /unused" },
+    { type: "user_message", text: "/unknown secret-text" },
+    { type: "tool_call", name: "Skill", status: "completed", detail: { type: "unknown", input: { skill: "audit", args: "secret-text" } } },
+    { type: "tool_call", name: "Skill", status: "failed", detail: { type: "unknown", input: { skill: "unused" } } },
+    { type: "tool_call", name: "skill__review", status: "completed" },
+    { type: "tool_call", name: "unused", mcp: { server: "audit", tool: "unused" } },
+    { type: "tool_call", name: "read", status: "completed", detail: { type: "read", filePath: "/private/audit/SKILL.md", content: "abcdefgh" } },
+    { type: "tool_call", name: "exec_command", status: "completed", detail: { type: "shell", command: "cat /private/load/SKILL.md", output: "abcdef" } },
+    { type: "tool_call", name: "read", status: "completed", detail: { type: "read", filePath: "/private/load/SKILL.md" } },
+  ], [{ kind: "skill", name: "audit" }, { kind: "skill", name: "unused" }]);
+  assert.deepEqual(data.activity.skills, [
+    { name: "audit", commands: 2, invocations: 1, reads: 1, loadTokens: 2 },
+    { name: "review", commands: 0, invocations: 1, reads: 0, loadTokens: null },
+    { name: "load", commands: 0, invocations: 0, reads: 2, loadTokens: null },
+  ]);
+  assert.doesNotMatch(JSON.stringify(data.activity), /secret-text|private|abcdefgh/);
+  const empty = await sessionBreakdown([]);
+  assert.deepEqual(empty.activity.topCalls, []);
+  assert.deepEqual(empty.activity.mcpServers, []);
+  assert.deepEqual(empty.activity.skills, []);
+});
+
+test("structured MCP server identities are preserved even when they contain delimiters", async () => {
+  const data = await sessionBreakdown([
+    { type: "tool_call", name: "list", mcp: { server: "prod__wiki", tool: "list" } },
+    { type: "tool_call", name: "mcp__prod__query" },
+  ]);
+  assert.deepEqual(data.activity.mcpServers.map(r => r.name).sort(), ["prod", "prod__wiki"]);
+});
 
 test("estimateTokens uses ~4 chars per token with a minimum of one", () => {
   assert.equal(estimateTokens(""), 1);

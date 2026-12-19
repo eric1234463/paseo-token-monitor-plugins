@@ -8,7 +8,7 @@ Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE
 
 ## Usage display
 
-On narrow screens, the Usage pill opens Speed, Cache and Breakdown in one panel. Open Breakdown to see estimated tokens and the share of visible session text for each category. The popover flags partial scans.
+On narrow screens, the Usage pill opens Speed, Cache and Breakdown in one panel. Breakdown shows visible token shares, skill triggers and file reads, the five most frequently called tools and MCP activity by server. The popover flags partial scans.
 
 The tokens pill shows average throughput for the last completed turn, measured as reported output tokens divided by full elapsed time including tool runs and waits. The popover shows output count, elapsed seconds, and completion time in HKT (UTC+8). Running, failed, or missing turns keep the previous completed reading.
 

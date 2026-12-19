@@ -1,6 +1,7 @@
 import type { PaseoApi } from "@getpaseo/client";
-import { aggregateContext, aggregateSkills, contextTextOf, contextToolSplit, extractSkillRead, hiddenOverheadTokens } from "../shared/context";
+import { aggregateContext, aggregateSkills, contextItemFromRow, extractSkillRead, hiddenOverheadTokens } from "../shared/context";
 import type { ContextBreakdown, ContextItem, SkillReadObservation } from "../shared/context";
+import { extractShellCatSkillRead, invokedSkill, sessionSkillActivity } from "../shared/analytics-skills";
 
 const PAGE_LIMIT = 200;
 // SHORTCUT: cap full-history scan at 5 pages (1000 items); raise or cursor-cache if long chats truncate often.
@@ -21,31 +22,39 @@ export function createContextReader(signal: AbortSignal) {
 
     const items: ContextItem[] = [];
     const skillReads: SkillReadObservation[] = [];
+    const invocations: string[] = [];
+    const seenEntries = new Set<number>();
     let truncated = false;
     // First page reads the tail; older pages walk back through the start cursor.
     let page = await ref.timeline.refetch({ direction: "tail", limit: PAGE_LIMIT, projection: "canonical" });
     for (let seen = 0; seen < MAX_PAGES; seen++) {
       if (signal.aborted) throw new Error("Context breakdown cancelled.");
       for (const entry of page.entries ?? []) {
+        if (Number.isSafeInteger(entry.seqStart)) {
+          if (seenEntries.has(entry.seqStart)) continue;
+          seenEntries.add(entry.seqStart);
+        }
         const row = (entry as { item?: Record<string, unknown> }).item;
         if (!row || typeof row !== "object") continue;
-        const type = typeof row.type === "string" ? row.type : "unknown";
-        const name = typeof row.name === "string" ? row.name : undefined;
-        if (type === "tool_call") {
-          const split = contextToolSplit(row);
-          items.push({ type, text: contextTextOf(row), name, input: split.input, output: split.output });
+        items.push(contextItemFromRow(row));
+        if (row.type === "tool_call") {
+          const invocation = invokedSkill(row);
+          if (invocation) invocations.push(invocation);
           const skillRead = extractSkillRead(row);
-          if (skillRead) skillReads.push(skillRead);
-        } else {
-          items.push({ type, text: contextTextOf(row) });
+          if (skillRead) {
+            skillReads.push(skillRead);
+          } else {
+            const cat = extractShellCatSkillRead(row);
+            if (cat) skillReads.push({ skillName: cat.skillSlug, content: cat.content });
+          }
         }
       }
-      if (!page.hasOlder || !page.startCursor) break;
-      if (seen === MAX_PAGES - 1) { truncated = true; break; }
+      if (!page.hasOlder) break;
+      if (!page.startCursor || seen === MAX_PAGES - 1) { truncated = true; break; }
       page = await ref.timeline.refetch({ direction: "before", cursor: page.startCursor, limit: PAGE_LIMIT, projection: "canonical" });
     }
 
-    const { parts, estimatedTokens, itemCount, topTools } = aggregateContext(items);
+    const { parts, estimatedTokens, itemCount, topTools, topCalls, mcpServers, mcpServerCount } = aggregateContext(items);
     const overheadTokens = usedTokens !== null && maxTokens !== null
       ? hiddenOverheadTokens(usedTokens, estimatedTokens)
       : null;
@@ -80,6 +89,7 @@ export function createContextReader(signal: AbortSignal) {
       truncated,
       parts,
       topTools,
+      activity: { topCalls, mcpServers, mcpServerCount, ...sessionSkillActivity(skillEntries, userTexts, invocations, skillReads) },
       overheadTokens,
       ...skillSummary,
       fetchedAt: new Date().toISOString(),

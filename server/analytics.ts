@@ -25,7 +25,7 @@ import type {
 } from "../shared/analytics";
 import { buildWeeklyReport } from "../shared/analytics-report";
 import { extractTurnSkillEvidence } from "../shared/analytics-skills";
-import { aggregateContext, contextTextOf, contextToolSplit } from "../shared/context";
+import { aggregateContext, contextItemFromRow } from "../shared/context";
 import type { ContextItem } from "../shared/context";
 import type { ProfileUsageResumeState } from "../shared/profile-usage";
 import { attributeTimeline } from "../shared/profiler-attribution";
@@ -446,19 +446,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
         for (const entry of matchedEntries) {
           const item = entry.item;
           if (!isRecord(item)) continue;
-          const type = typeof item.type === "string" ? item.type : "unknown";
-          if (type === "tool_call") {
-            const split = contextToolSplit(item);
-            contextItems.push({
-              type,
-              name: typeof item.name === "string" ? item.name : undefined,
-              text: contextTextOf(item),
-              input: split.input,
-              output: split.output,
-            });
-          } else {
-            contextItems.push({ type, text: contextTextOf(item) });
-          }
+          contextItems.push(contextItemFromRow(item));
         }
         const ctxAgg = aggregateContext(contextItems);
         const byPart = new Map(ctxAgg.parts.map((p) => [p.part, p]));

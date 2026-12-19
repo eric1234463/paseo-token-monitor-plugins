@@ -435,6 +435,39 @@ test("Breakdown shows only this session's visible token shares, ordered by size,
   assert.doesNotMatch(content(), /Partial/i);
 });
 
+test("Breakdown distinguishes skill triggers from loads and shows call-ranked tools and MCP usage without extra RPCs", () => {
+  const activity = {
+    skills: [
+      { name: "review", commands: 2, invocations: 1, reads: 1, loadTokens: 450 },
+      { name: "docs", commands: 0, invocations: 0, reads: 2, loadTokens: null },
+    ],
+    skillCount: 2,
+    topCalls: [{ name: "read", calls: 12, tokens: 423 }, { name: "mcp__wiki__search", calls: 3, tokens: 600 }],
+    mcpServers: [{ name: "wiki", calls: 3, tokens: 600 }],
+    mcpServerCount: 1,
+  };
+  const data = { skillsAvailable: true, activity, parts: [
+    { part: "mcp", tokens: 600, items: 3, sharePct: 60, inputTokens: 50, outputTokens: 550 },
+  ] };
+  const queries = [];
+  const { BreakdownPopover } = loadClientModule("client/breakdown.tsx", {
+    "@tanstack/react-query": { useQuery: opts => { queries.push(opts.queryKey[0]); return { data }; } },
+  });
+  const render = () => collectText(BreakdownPopover(makePopoverProps(true))).join(" ");
+  const text = render();
+  assert.deepEqual(queries, ["token-context"]);
+  assert.match(text, /Skill activity.*review.*450.*2 commands.*1 invocation.*1 read/);
+  assert.match(text, /docs.*N\/A.*Read only.*2 reads/);
+  assert.match(text, /Top 5 tools.*read.*12.*423.*wiki.*search.*3.*600/);
+  assert.match(text, /MCP usage.*3 calls.*50.*550.*wiki.*3.*600/);
+  data.skillsAvailable = false;
+  data.activity = { skills: [], skillCount: 0, topCalls: [], mcpServers: [], mcpServerCount: 0 };
+  data.parts = [];
+  assert.match(render(), /command.*unavailable/i);
+  assert.match(render(), /No tool calls/);
+  assert.match(render(), /No MCP calls/);
+});
+
 function findElements(node, predicate, out = []) {
   if (!node || typeof node !== "object") return out;
   if (Array.isArray(node)) {

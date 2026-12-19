@@ -2,7 +2,10 @@ import {
   estimateSkillContentTokens,
   extractSkillNameFromPath,
   extractSkillRead,
+  isMcpToolCall,
+  MAX_SKILLS,
 } from "./context";
+import type { SessionSkill, SkillReadObservation } from "./context";
 import type { TimelineEntryInput } from "./profiler-attribution";
 
 export const skillEvidenceKinds = [
@@ -173,6 +176,62 @@ function extractLeadingVerifiedSlashSkill(userText: string, knownCommands: Reado
   const slug = normalizeSkillSlug(match[1]);
   if (!slug) return null;
   return knownCommands.has(slug) ? slug : null;
+}
+
+/** Explicit skill-tool events only. A tool or MCP server sharing a skill name isn't evidence. */
+export function invokedSkill(row: Record<string, unknown>): string | null {
+  if (row.type !== "tool_call" || row.mcp || row.error != null ||
+      (row.status !== undefined && row.status !== "completed")) return null;
+  const name = typeof row.name === "string" ? row.name.trim() : "";
+  if (isMcpToolCall(name)) return null;
+  const named = /^skill__(.+)$/i.exec(name);
+  if (named) return normalizeSkillSlug(named[1]);
+  if (name.toLowerCase() !== "skill" || !isRecord(row.detail)) return null;
+  let input = row.detail.input;
+  if (typeof input === "string") {
+    try { input = JSON.parse(input); } catch { return null; }
+  }
+  return isRecord(input) ? normalizeSkillSlug(input.skill) : null;
+}
+
+/** Keep requests, invocations and loads separate. They may all describe the same run. */
+export function sessionSkillActivity(
+  entries: readonly { name?: unknown }[],
+  messages: readonly string[],
+  invocations: readonly string[],
+  reads: readonly SkillReadObservation[],
+) {
+  const known = new Set<string>();
+  for (const entry of entries) {
+    const slug = normalizeSkillSlug(entry.name);
+    if (slug) known.add(slug);
+  }
+  const rows = new Map<string, SessionSkill>();
+  const get = (name: string): SessionSkill => {
+    let row = rows.get(name);
+    if (!row) {
+      row = { name, commands: 0, invocations: 0, reads: 0, loadTokens: null };
+      rows.set(name, row);
+    }
+    return row;
+  };
+  for (const text of messages) {
+    const slug = extractLeadingVerifiedSlashSkill(text, known);
+    if (slug) get(slug).commands++;
+  }
+  for (const name of invocations) get(name).invocations++;
+  for (const read of reads) {
+    const slug = normalizeSkillSlug(read.skillName);
+    if (!slug) continue;
+    const row = get(slug);
+    const previous = row.reads === 0 ? 0 : row.loadTokens;
+    row.loadTokens = previous === null || read.content === null
+      ? null : previous + estimateSkillContentTokens(read.content);
+    row.reads++;
+  }
+  const skills = [...rows.values()].sort((a, b) =>
+    b.commands + b.invocations - a.commands - a.invocations || b.reads - a.reads || a.name.localeCompare(b.name));
+  return { skills: skills.slice(0, MAX_SKILLS), skillCount: rows.size };
 }
 
 function leafToolName(rawName: unknown): string {

@@ -29,6 +29,7 @@ export interface ContextItem {
   text: string;
   /** Tool-call name; used to split MCP invocations out of built-in tool calls. */
   name?: string;
+  mcpServer?: string;
   /** Tool-call argument text (input side). Absent for non-tool items. */
   input?: string;
   /** Tool-call result text (output side). Absent for non-tool items. */
@@ -38,6 +39,22 @@ export interface ContextItem {
 /** MCP invocations surface as tool calls whose name carries the `mcp__server__tool` prefix. */
 export function isMcpToolCall(name: string | undefined): boolean {
   return typeof name === "string" && /^mcp(__|_|-|:)/i.test(name.trim());
+}
+
+/** Match the same visible text and tool identity in live breakdowns and turn summaries. */
+export function contextItemFromRow(row: Record<string, unknown>): ContextItem {
+  const type = typeof row.type === "string" ? row.type : "unknown";
+  const text = contextTextOf(row);
+  if (type !== "tool_call") return { type, text };
+  const split = contextToolSplit(row);
+  const name = typeof row.name === "string" ? row.name.trim() : undefined;
+  if (isRecord(row.mcp)) {
+    const { server, tool } = row.mcp;
+    if (typeof server === "string" && server.trim() && typeof tool === "string" && tool.trim()) {
+      return { type, text, ...split, mcpServer: server.trim(), name: `mcp__${server.trim()}__${tool.trim()}` };
+    }
+  }
+  return { type, text, name, ...split };
 }
 
 export function contextPartOf(item: Pick<ContextItem, "type" | "name">): ContextPart {
@@ -151,7 +168,8 @@ export function contextToolSplit(row: Record<string, unknown>): { input: string;
 /** Max per-tool rows returned; bounds the RPC payload on long chats. */
 export const MAX_TOP_TOOLS = 10;
 
-export function aggregateContext(items: Iterable<ContextItem>): { parts: ContextPartTotal[]; estimatedTokens: number; itemCount: number; topTools: ContextToolTotal[] } {
+export function aggregateContext(items: Iterable<ContextItem>) {
+  const servers = new Map<string, CallSummary>();
   const totals = new Map<ContextPart, { tokens: number; items: number; inputTokens: number; outputTokens: number }>();
   const tools = new Map<string, { tokens: number; calls: number; inputTokens: number; outputTokens: number }>();
   let estimatedTokens = 0;
@@ -177,6 +195,14 @@ export function aggregateContext(items: Iterable<ContextItem>): { parts: Context
       tool.inputTokens += inputTokens;
       tool.outputTokens += outputTokens;
       tools.set(name, tool);
+      if (part === "mcp") {
+        const server = item.mcpServer ?? /^mcp__(.+?)__.+/i.exec(name)?.[1]
+          ?? /^mcp:([^:]+):.+/i.exec(name)?.[1] ?? "Unknown server";
+        const row = servers.get(server) ?? { name: server.slice(0, 200), calls: 0, tokens: 0 };
+        row.calls++;
+        row.tokens += tokens;
+        servers.set(server, row);
+      }
     }
     totals.set(part, total);
     estimatedTokens += tokens;
@@ -192,15 +218,23 @@ export function aggregateContext(items: Iterable<ContextItem>): { parts: Context
       outputTokens: split ? total.outputTokens : null,
     };
   });
-  const topTools = [...tools.entries()]
+  const toolRows = [...tools.entries()]
     .map(([name, total]) => ({
       name, tokens: total.tokens, calls: total.calls,
       sharePct: estimatedTokens > 0 ? Math.round(total.tokens / estimatedTokens * 1000) / 10 : null,
       inputTokens: total.inputTokens, outputTokens: total.outputTokens,
     }))
-    .sort((a, b) => b.tokens - a.tokens)
-    .slice(0, MAX_TOP_TOOLS);
-  return { parts, estimatedTokens, itemCount, topTools };
+    .sort((a, b) => b.tokens - a.tokens);
+  // Preserve the profiler's token ranking. The popover needs all tools before ranking by calls.
+  const topTools = toolRows.slice(0, MAX_TOP_TOOLS).map(row => ({ ...row, name: row.name.slice(0, 200) }));
+  const byCalls = (a: CallSummary, b: CallSummary) =>
+    b.calls - a.calls || b.tokens - a.tokens || a.name.localeCompare(b.name);
+  return {
+    parts, estimatedTokens, itemCount, topTools,
+    topCalls: toolRows.sort(byCalls).slice(0, 5).map(({ name, calls, tokens }) => ({ name: name.slice(0, 200), calls, tokens })),
+    mcpServers: [...servers.values()].sort(byCalls).slice(0, MAX_TOP_TOOLS),
+    mcpServerCount: servers.size,
+  };
 }
 
 export interface ContextSkillSignals {
@@ -557,6 +591,21 @@ export function contextPillLabel(usedTokens: number | null, maxTokens: number | 
   return "Context…";
 }
 
+const callSummary = z.object({
+  name: z.string().min(1).max(200),
+  calls: z.number().int().positive().safe(),
+  tokens: z.number().int().nonnegative().safe(),
+});
+type CallSummary = z.infer<typeof callSummary>;
+const sessionSkill = z.object({
+  name: z.string().min(1).max(64),
+  commands: z.number().int().nonnegative().safe(),
+  invocations: z.number().int().nonnegative().safe(),
+  reads: z.number().int().nonnegative().safe(),
+  loadTokens: z.number().int().nonnegative().safe().nullable(),
+});
+export type SessionSkill = z.infer<typeof sessionSkill>;
+
 export const contextBreakdownRpc = defineRpc({
   name: "context.breakdown",
   input: z.object({ agentId: z.string().min(1).max(200) }),
@@ -566,6 +615,13 @@ export const contextBreakdownRpc = defineRpc({
     estimatedTokens: z.number().int().nonnegative().safe(),
     itemCount: z.number().int().nonnegative().safe(),
     truncated: z.boolean(),
+    activity: z.object({
+      topCalls: z.array(callSummary).max(5),
+      mcpServers: z.array(callSummary).max(MAX_TOP_TOOLS),
+      mcpServerCount: z.number().int().nonnegative().safe(),
+      skills: z.array(sessionSkill).max(MAX_SKILLS),
+      skillCount: z.number().int().nonnegative().safe(),
+    }).optional(),
     parts: z.array(z.object({
       part: z.enum(contextParts),
       tokens: z.number().int().nonnegative().safe(),

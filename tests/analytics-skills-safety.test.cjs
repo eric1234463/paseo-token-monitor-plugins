@@ -770,7 +770,8 @@ test("context composition records disjoint per-category visible estimates, prese
         turnId: "turn-ctx-1",
         item: {
           type: "tool_call",
-          name: "mcp__dash__wiki_search",
+          name: "wiki_search",
+          mcp: { server: "dash", tool: "wiki_search" },
           status: "completed",
           detail: { type: "unknown", input: { query: "token analytics" }, output: "Wiki result text. ".repeat(15) },
         },
