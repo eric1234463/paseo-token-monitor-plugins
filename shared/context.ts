@@ -29,7 +29,7 @@ export interface ContextItem {
   text: string;
   /** Tool-call name; used to split MCP invocations out of built-in tool calls. */
   name?: string;
-  mcpServer?: string;
+  mcp?: { server: string; tool: string };
   /** Tool-call argument text (input side). Absent for non-tool items. */
   input?: string;
   /** Tool-call result text (output side). Absent for non-tool items. */
@@ -51,18 +51,19 @@ export function contextItemFromRow(row: Record<string, unknown>): ContextItem {
   if (isRecord(row.mcp)) {
     const { server, tool } = row.mcp;
     if (typeof server === "string" && server.trim() && typeof tool === "string" && tool.trim()) {
-      return { type, text, ...split, mcpServer: server.trim(), name: `mcp__${server.trim()}__${tool.trim()}` };
+      const mcp = { server: server.trim(), tool: tool.trim() };
+      return { type, text, ...split, mcp, name: `mcp__${mcp.server}__${mcp.tool}` };
     }
   }
   return { type, text, name, ...split };
 }
 
-export function contextPartOf(item: Pick<ContextItem, "type" | "name">): ContextPart {
+export function contextPartOf(item: Pick<ContextItem, "type" | "name" | "mcp">): ContextPart {
   switch (item.type) {
     case "user_message": return "user";
     case "assistant_message": return "assistant";
     case "reasoning": return "reasoning";
-    case "tool_call": return isMcpToolCall(item.name) ? "mcp" : "tools";
+    case "tool_call": return item.mcp || isMcpToolCall(item.name) ? "mcp" : "tools";
     case "todo": return "tasks";
     default: return "other";
   }
@@ -168,10 +169,15 @@ export function contextToolSplit(row: Record<string, unknown>): { input: string;
 /** Max per-tool rows returned; bounds the RPC payload on long chats. */
 export const MAX_TOP_TOOLS = 10;
 
+function legacyMcpIdentity(name: string) {
+  const parts = /^mcp__(.+?)__(.+)$/i.exec(name) ?? /^mcp:([^:]+):(.+)$/i.exec(name);
+  return parts ? { server: parts[1], tool: parts[2] } : undefined;
+}
+
 export function aggregateContext(items: Iterable<ContextItem>) {
   const servers = new Map<string, CallSummary>();
   const totals = new Map<ContextPart, { tokens: number; items: number; inputTokens: number; outputTokens: number }>();
-  const tools = new Map<string, { tokens: number; calls: number; inputTokens: number; outputTokens: number }>();
+  const tools = new Map<string, Omit<ContextToolTotal, "sharePct"> & { displayName: string }>();
   let estimatedTokens = 0;
   let itemCount = 0;
   for (const item of items) {
@@ -189,15 +195,21 @@ export function aggregateContext(items: Iterable<ContextItem>) {
       total.inputTokens += inputTokens;
       total.outputTokens += outputTokens;
       const name = item.name?.trim() || "unknown";
-      const tool = tools.get(name) ?? { tokens: 0, calls: 0, inputTokens: 0, outputTokens: 0 };
+      const identity = item.mcp ?? legacyMcpIdentity(name);
+      // Both components may contain "__". Keep them distinct through grouping and presentation.
+      const key = identity ? JSON.stringify([identity.server, identity.tool]) : JSON.stringify(name);
+      const tool = tools.get(key) ?? {
+        name: name.slice(0, 200),
+        displayName: (identity ? `${identity.server} / ${identity.tool}` : name).slice(0, 200),
+        tokens: 0, calls: 0, inputTokens: 0, outputTokens: 0,
+      };
       tool.tokens += tokens;
       tool.calls += 1;
       tool.inputTokens += inputTokens;
       tool.outputTokens += outputTokens;
-      tools.set(name, tool);
+      tools.set(key, tool);
       if (part === "mcp") {
-        const server = item.mcpServer ?? /^mcp__(.+?)__.+/i.exec(name)?.[1]
-          ?? /^mcp:([^:]+):.+/i.exec(name)?.[1] ?? "Unknown server";
+        const server = identity?.server ?? "Unknown server";
         const row = servers.get(server) ?? { name: server.slice(0, 200), calls: 0, tokens: 0 };
         row.calls++;
         row.tokens += tokens;
@@ -218,20 +230,17 @@ export function aggregateContext(items: Iterable<ContextItem>) {
       outputTokens: split ? total.outputTokens : null,
     };
   });
-  const toolRows = [...tools.entries()]
-    .map(([name, total]) => ({
-      name, tokens: total.tokens, calls: total.calls,
-      sharePct: estimatedTokens > 0 ? Math.round(total.tokens / estimatedTokens * 1000) / 10 : null,
-      inputTokens: total.inputTokens, outputTokens: total.outputTokens,
-    }))
-    .sort((a, b) => b.tokens - a.tokens);
   // Preserve the profiler's token ranking. The popover needs all tools before ranking by calls.
-  const topTools = toolRows.slice(0, MAX_TOP_TOOLS).map(row => ({ ...row, name: row.name.slice(0, 200) }));
+  const toolRows = [...tools.values()];
+  const topTools = toolRows.sort((a, b) => b.tokens - a.tokens).slice(0, MAX_TOP_TOOLS)
+    .map(({ displayName, ...total }) => ({
+      ...total, sharePct: estimatedTokens > 0 ? Math.round(total.tokens / estimatedTokens * 1000) / 10 : null,
+    }));
   const byCalls = (a: CallSummary, b: CallSummary) =>
     b.calls - a.calls || b.tokens - a.tokens || a.name.localeCompare(b.name);
   return {
     parts, estimatedTokens, itemCount, topTools,
-    topCalls: toolRows.sort(byCalls).slice(0, 5).map(({ name, calls, tokens }) => ({ name: name.slice(0, 200), calls, tokens })),
+    topCalls: toolRows.map(({ displayName: name, calls, tokens }) => ({ name, calls, tokens })).sort(byCalls).slice(0, 5),
     mcpServers: [...servers.values()].sort(byCalls).slice(0, MAX_TOP_TOOLS),
     mcpServerCount: servers.size,
   };
@@ -313,6 +322,7 @@ function hasToolInvocation(skillName: string, toolNames: Iterable<string>): bool
   const want = normalizeSkillName(skillName);
   if (!want) return false;
   for (const raw of toolNames) {
+    if (isMcpToolCall(raw)) continue;
     const name = normalizeSkillName(raw);
     if (name === want || name.split(/__+/).includes(want)) return true;
   }
@@ -598,7 +608,7 @@ const callSummary = z.object({
 });
 type CallSummary = z.infer<typeof callSummary>;
 const sessionSkill = z.object({
-  name: z.string().min(1).max(64),
+  name: z.string().min(1).max(200),
   commands: z.number().int().nonnegative().safe(),
   invocations: z.number().int().nonnegative().safe(),
   reads: z.number().int().nonnegative().safe(),

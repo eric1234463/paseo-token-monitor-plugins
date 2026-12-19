@@ -171,11 +171,18 @@ function extractLeadingVerifiedSlashSkill(userText: string, knownCommands: Reado
   if (knownCommands.size === 0) return null;
   // Require an actual leading slash command at the very start of the message,
   // verified against known command names for this agent. Never persist arbitrary slash text.
-  const match = /^\s*\/([a-z0-9][a-z0-9._-]{0,63})(?=$|\s)/i.exec(userText);
+  const match = /^\s*\/([a-z0-9][a-z0-9._:-]{0,199})(?=$|\s)/i.exec(userText);
   if (!match) return null;
-  const slug = normalizeSkillSlug(match[1]);
-  if (!slug) return null;
+  const slug = match[1].toLowerCase();
   return knownCommands.has(slug) ? slug : null;
+}
+
+/** The live panel can show plugin-qualified names without broadening the persisted slug allowlist. */
+function sessionSkillName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const name = raw.trim().toLowerCase().replace(/^\//, "");
+  if (!name || name.length > 200) return null;
+  return name.split(":").every(part => normalizeSkillSlug(part) === part) ? name : null;
 }
 
 /** Explicit skill-tool events only. A tool or MCP server sharing a skill name isn't evidence. */
@@ -185,13 +192,13 @@ export function invokedSkill(row: Record<string, unknown>): string | null {
   const name = typeof row.name === "string" ? row.name.trim() : "";
   if (isMcpToolCall(name)) return null;
   const named = /^skill__(.+)$/i.exec(name);
-  if (named) return normalizeSkillSlug(named[1]);
+  if (named) return sessionSkillName(named[1]);
   if (name.toLowerCase() !== "skill" || !isRecord(row.detail)) return null;
   let input = row.detail.input;
   if (typeof input === "string") {
     try { input = JSON.parse(input); } catch { return null; }
   }
-  return isRecord(input) ? normalizeSkillSlug(input.skill) : null;
+  return isRecord(input) ? sessionSkillName(input.skill) : null;
 }
 
 /** Keep requests, invocations and loads separate. They may all describe the same run. */
@@ -203,7 +210,7 @@ export function sessionSkillActivity(
 ) {
   const known = new Set<string>();
   for (const entry of entries) {
-    const slug = normalizeSkillSlug(entry.name);
+    const slug = sessionSkillName(entry.name);
     if (slug) known.add(slug);
   }
   const rows = new Map<string, SessionSkill>();
@@ -221,7 +228,7 @@ export function sessionSkillActivity(
   }
   for (const name of invocations) get(name).invocations++;
   for (const read of reads) {
-    const slug = normalizeSkillSlug(read.skillName);
+    const slug = sessionSkillName(read.skillName);
     if (!slug) continue;
     const row = get(slug);
     const previous = row.reads === 0 ? 0 : row.loadTokens;

@@ -51,7 +51,7 @@ test("Breakdown ranks all tools by calls before limiting and groups named and st
   assert.ok(data.topTools.every(row => row.name.startsWith("expensive_")));
   assert.equal(data.activity.topCalls.length, 5);
   assert.deepEqual(data.activity.topCalls.slice(0, 3).map(r => [r.name, r.calls]),
-    [["read", 6], ["mcp__wiki__lookup", 5], ["mcp__db__lookup", 2]]);
+    [["read", 6], ["wiki / lookup", 5], ["db / lookup", 2]]);
   assert.deepEqual(data.activity.mcpServers.map(r => [r.name, r.calls]), [["wiki", 6], ["db", 2], ["other", 1]]);
   const mcp = data.parts.find(r => r.part === "mcp");
   assert.equal(mcp.items, 9);
@@ -88,9 +88,48 @@ test("Breakdown separates verified slash commands and Skill tool triggers from r
 test("structured MCP server identities are preserved even when they contain delimiters", async () => {
   const data = await sessionBreakdown([
     { type: "tool_call", name: "list", mcp: { server: "prod__wiki", tool: "list" } },
-    { type: "tool_call", name: "mcp__prod__query" },
+    { type: "tool_call", name: "wiki__list", mcp: { server: "prod", tool: "wiki__list" } },
   ]);
   assert.deepEqual(data.activity.mcpServers.map(r => r.name).sort(), ["prod", "prod__wiki"]);
+  assert.deepEqual(data.activity.topCalls.map(r => [r.name, r.calls]).sort(), [["prod / wiki__list", 1], ["prod__wiki / list", 1]]);
+});
+
+test("session skill names preserve plugin namespaces without accepting arbitrary input", async () => {
+  const name = "context-mode:ctx-search";
+  const invoke = skill => ({ type: "tool_call", name: "Skill", status: "completed", detail: { type: "unknown", input: JSON.stringify({ skill }) } });
+  const data = await sessionBreakdown([
+    { type: "user_message", text: "/" + name + " here" }, invoke(name), invoke("x:ghp_fake"), invoke("x:/private"), invoke("x::y"),
+  ], [{ name, kind: "skill" }]);
+  assert.deepEqual(data.activity.skills, [{ name, commands: 1, invocations: 1, reads: 0, loadTokens: null }]);
+});
+
+test("MCP identities cannot mark similarly named skills invoked in the legacy profiler", async () => {
+  const data = await sessionBreakdown([
+    { type: "tool_call", name: "lookup", mcp: { server: "audit", tool: "lookup" } },
+    { type: "tool_call", name: "mcp__audit__lookup" },
+  ], ["audit", "lookup"].map(name => ({ kind: "skill", name })));
+  assert.equal(data.usedSkillsCount, 0);
+  assert.equal(data.skills.some(s => s.signals.toolCall), false);
+  assert.deepEqual(data.activity.skills, []);
+});
+
+test("reader marks partial scans at a missing cursor and at the five-page limit", async () => {
+  for (const limit of [1, 5]) {
+    let pages = 0;
+    const ref = {
+      refresh: async () => {}, current: () => null, commands: async () => ({ commands: [] }),
+      timeline: { refetch: async () => ({
+        entries: [{ seqStart: ++pages, item: { type: "tool_call", name: "read" } }],
+        hasOlder: true, startCursor: limit === 1 ? null : String(pages),
+      }) },
+    };
+    const result = await createContextReader(new AbortController().signal)(
+      { agentId: "demo" }, { paseo: { agents: { ref: () => ref } } },
+    );
+    assert.equal(result.truncated, true);
+    assert.equal(pages, limit);
+    assert.equal(result.activity.topCalls[0].calls, limit);
+  }
 });
 
 test("estimateTokens uses ~4 chars per token with a minimum of one", () => {

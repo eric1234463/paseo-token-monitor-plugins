@@ -442,7 +442,7 @@ test("Breakdown distinguishes skill triggers from loads and shows call-ranked to
       { name: "docs", commands: 0, invocations: 0, reads: 2, loadTokens: null },
     ],
     skillCount: 2,
-    topCalls: [{ name: "read", calls: 12, tokens: 423 }, { name: "mcp__wiki__search", calls: 3, tokens: 600 }],
+    topCalls: [{ name: "read", calls: 12, tokens: 423 }, { name: "prod__wiki / search", calls: 3, tokens: 600 }],
     mcpServers: [{ name: "wiki", calls: 3, tokens: 600 }],
     mcpServerCount: 1,
   };
@@ -458,7 +458,7 @@ test("Breakdown distinguishes skill triggers from loads and shows call-ranked to
   assert.deepEqual(queries, ["token-context"]);
   assert.match(text, /Skill activity.*review.*450.*2 commands.*1 invocation.*1 read/);
   assert.match(text, /docs.*N\/A.*Read only.*2 reads/);
-  assert.match(text, /Top 5 tools.*read.*12.*423.*wiki.*search.*3.*600/);
+  assert.match(text, /Top 5 tools.*read.*12.*423.*prod__wiki \/ search.*3.*600/);
   assert.match(text, /MCP usage.*3 calls.*50.*550.*wiki.*3.*600/);
   data.skillsAvailable = false;
   data.activity = { skills: [], skillCount: 0, topCalls: [], mcpServers: [], mcpServerCount: 0 };

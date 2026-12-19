@@ -40,7 +40,7 @@ function SessionActivity({ data, theme }: { data: ContextBreakdown; theme: Plugi
       {rows.map((r, index) => (
         <View key={index} style={row}>
           <Text style={nameStyle} numberOfLines={2} ellipsizeMode="middle" accessibilityLabel={r.name}>
-            {label === "Tool" ? r.name.replace(/^mcp__(.+?)__/i, "$1 / ") : r.name}
+            {r.name}
           </Text>
           <Text style={[numberStyle, { fontVariant: ["tabular-nums"] }]}>{r.calls}</Text>
           <Text style={[numberStyle, { width: 74, fontVariant: ["tabular-nums"] }]}>{formatTokenCount(r.tokens)}</Text>
