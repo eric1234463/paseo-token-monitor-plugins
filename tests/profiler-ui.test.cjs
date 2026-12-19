@@ -623,13 +623,27 @@ test("interim adapter translates legacy breakdown + speed without fabricating ze
   assert.equal(snap.context.reportedMinusVisible.value, null);
 });
 
-test("ContextPopover opens Overview first for native profiler and inspects top finding into Waste", () => {
+test("sidebar opens the requested Context breakdown with the native profiler", () => {
+  const snapshot = makeSampleSnapshot({ view: "context" });
+  const { ProfilerBody } = loadClientModule("client/context.tsx", {
+    "@tanstack/react-query": {
+      useQuery: () => ({ data: snapshot, isPending: false, isFetching: false, isError: false }),
+    },
+  });
+  const tree = ProfilerBody({ ...makeProps(true, "agent-1"), initialView: "context" });
+  const selected = findElements(tree, el =>
+    el.props?.accessibilityRole === "tab" && el.props.accessibilityState?.selected);
+  assert.deepEqual(selected.map(tab => tab.props.accessibilityLabel), ["Context view"]);
+  assert.match(collectText(tree).join("\n"), /Visible composition/);
+});
+
+test("ProfilerBody opens Overview first for native profiler and inspects top finding into Waste", () => {
   const snapshot = makeSampleSnapshot();
   const capturedViews = [];
   const capturedFindings = [];
   let hookIdx = 0;
 
-  const { ContextPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {
@@ -646,7 +660,7 @@ test("ContextPopover opens Overview first for native profiler and inspects top f
     },
   });
 
-  const tree = ContextPopover(makeProps(false, "agent-1"));
+  const tree = ProfilerBody(makeProps(false, "agent-1"));
   const text = collectText(tree).join("\n");
   assert.match(text, /Window used \/ max/);
   assert.match(text, /25,000 \/ 100,000 tokens \(25\.0%\)/);
@@ -1048,14 +1062,14 @@ test("DiagnosticBanners distinguish all required states and ContextPopover ignor
   assert.match(bannersText, /Partial scan/);
   assert.match(bannersText, /No events/);
 
-  // Stale agentId snapshot must be ignored by ContextPopover
+  // Stale agentId snapshot must be ignored by ProfilerBody
   const staleAgentSnap = makeSampleSnapshot({ agentId: "other-agent" });
-  const { ContextPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody } = loadClientModule("client/context.tsx", {
     "@tanstack/react-query": {
       useQuery: () => ({ isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: staleAgentSnap }),
     },
   });
-  const rendered = ContextPopover(makeProps(true, "agent-1"));
+  const rendered = ProfilerBody(makeProps(true, "agent-1"));
   const renderedText = collectText(rendered).join("\n");
   assert.doesNotMatch(renderedText, /25,000 \/ 100,000/);
 
@@ -1128,24 +1142,29 @@ test("Context view hides utilization % when max absent, supports Load more spans
   assert.equal(clearedModel, null);
 });
 
-test("MobileUsagePopover preserves Context tab embedding with Profiler views at 320px compact layout", () => {
-  const snapshot = makeSampleSnapshot();
+test("MobileUsagePopover shows only Speed and Cache tabs at 320px compact layout without Context or Profiler RPCs", () => {
+  const queryKeys = [];
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
     react: {
       useEffect: (effect) => effect(),
-      useState: (init) => [init === "Speed" ? "Context" : (typeof init === "function" ? init() : init), () => {}],
+      useState: (init) => [typeof init === "function" ? init() : init, () => {}],
       useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
     },
     "@tanstack/react-query": {
-      useQuery: () => ({ isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: snapshot }),
+      useQuery: (opts) => {
+        if (Array.isArray(opts?.queryKey)) queryKeys.push(opts.queryKey[0]);
+        return { isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: undefined };
+      },
     },
   });
   const tree = MobileUsagePopover({ ...makeProps(true), cacheStore });
   const text = collectText(tree).join("\n");
-  assert.match(text, /Window used \/ max/);
-  assert.match(text, /25,000 \/ 100,000 tokens \(25\.0%\)/);
-  assert.match(text, /Repeated SKILL\.md read/);
+  assert.match(text, /Speed/);
+  assert.match(text, /Cache/);
+  assert.doesNotMatch(text, /\bContext\b/);
+  assert.equal(queryKeys.includes("token-context"), false, "MobileUsagePopover must not invoke contextBreakdownRpc");
+  assert.equal(queryKeys.includes("token-profiler"), false, "MobileUsagePopover must not invoke profileRpc");
 });
 
 test("M4/L3: fallback mode shows unavailable banners instead of fake zeros and preserves unknown scope label", () => {
@@ -1258,7 +1277,7 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
     snapshot,
   };
   let callIdx = 0;
-  const { ContextPopover: ErrorWithCachePopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: ErrorWithCachePopover } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {
@@ -1294,7 +1313,7 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
 
   // Scoped cache must NOT leak across scope change (scanned_history vs current_segment).
   let scopeCallIdx = 0;
-  const { ContextPopover: SwitchedScopePopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: SwitchedScopePopover } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {
@@ -1332,7 +1351,7 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
     compactionsCount: 1,
     rows: snapshot.rows,
   };
-  const { ContextPopover: CompactionIsolatedPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: CompactionIsolatedPopover } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {
@@ -1359,7 +1378,7 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
   // L2: queryFn checks AbortSignal before and after readProfile within useRpc limits
   let capturedQueryFn;
   const controller = new AbortController();
-  const { ContextPopover: CancelCheckPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: CancelCheckPopover } = loadClientModule("client/context.tsx", {
     "@getpaseo/plugin/client": {
       useAgent: (_id, selector) => (selector ? selector({ provider: "codex/gpt-6-sol", model: "gpt-6-sol", status: "idle", lastActivityAt: "2026-12-16T14:00:00.000Z" }) : null),
       usePaseo: () => ({}),
@@ -1400,7 +1419,7 @@ test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px
 
   for (const viewId of ["overview", "context", "consumption", "waste", "automation"]) {
     const snapshot = makeSampleSnapshot({ view: viewId });
-    const { ContextPopover } = loadClientModule("client/context.tsx", {
+    const { ProfilerBody } = loadClientModule("client/context.tsx", {
       react: {
         useEffect: (effect) => effect(),
         useState: (init) => [init === null ? viewId : (typeof init === "function" ? init() : init), () => {}],
@@ -1415,7 +1434,7 @@ test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px
         },
       },
     });
-    const tree = ContextPopover(makeProps(true, "agent-1"));
+    const tree = ProfilerBody(makeProps(true, "agent-1"));
     const texts = findElements(tree, (el) => el.type === "Text");
     for (const t of texts) {
       const fs = t.props?.style?.fontSize;
@@ -1445,7 +1464,7 @@ test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px
     key: "agent-1|consumption|current_segment||",
     snapshot: makeSampleSnapshot({ view: "consumption" }),
   };
-  const { ContextPopover: CursorErrPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: CursorErrPopover } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {
@@ -1484,7 +1503,7 @@ test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px
   // When trackedAgent differs from agentId on first render, effectiveCursor in queryKey is null
   let agentSwitchIdx = 0;
   let switchedQueryKey;
-  const { ContextPopover: AgentSwitchCursorPopover } = loadClientModule("client/context.tsx", {
+  const { ProfilerBody: AgentSwitchCursorPopover } = loadClientModule("client/context.tsx", {
     react: {
       useEffect: (effect) => effect(),
       useState: (init) => {

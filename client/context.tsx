@@ -1,9 +1,9 @@
 import { useAgent, useRpc } from "@getpaseo/plugin/client";
-import type { PluginButtonContentProps, PluginButtonIconProps } from "@getpaseo/plugin/client";
+import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { contextBreakdownRpc, contextPillLabel } from "../shared/context";
+import { contextBreakdownRpc } from "../shared/context";
 import {
   PROFILE_DEFAULT_PAGE_SIZE,
   profileConsentRpc,
@@ -27,7 +27,6 @@ type ClientProfileRow = ProfileSnapshot["rows"][number];
 type ClientTurnConsumption = NonNullable<ProfileSnapshot["consumption"]>["byTurn"][number];
 import { speedRpc } from "../shared/speed";
 import { formatHkt } from "../shared/usage";
-import { PopoverContainer } from "./popover";
 import {
   adaptContextToProfileSnapshot,
   isLegacyContextBreakdown,
@@ -69,14 +68,6 @@ function useSpeedFallback(agentId: string, hostId: string, enabled: boolean) {
     staleTime: 5_000,
     retry: false,
   });
-}
-
-export function ContextIcon(props: PluginButtonIconProps & { onLabel(label: string): void }) {
-  const agentId = props.context === "agent" ? props.agentId : "";
-  const { data } = useContextBreakdown(agentId, props.host.id);
-  const label = data ? contextPillLabel(data.usedTokens, data.maxTokens, data.estimatedTokens) : "Context…";
-  useEffect(() => props.onLabel(label), [label, props.onLabel]);
-  return <Text style={{ color: props.color, fontSize: props.size }} accessibilityLabel="Context window breakdown">▦</Text>;
 }
 
 const VIEW_TABS: Array<{ id: ProfileView; label: string }> = [
@@ -143,16 +134,18 @@ const EMPTY_SPANS_CACHE: ScopedSpansCache = {
   rows: [],
 };
 
-function ProfilerBody({
+export function ProfilerBody({
   agentId,
   theme,
   layout,
   host,
+  initialView = "overview",
 }: {
   agentId: string;
   theme: PluginButtonContentProps["theme"];
   layout: PluginButtonContentProps["layout"];
   host: PluginButtonContentProps["host"];
+  initialView?: ProfileView;
 }) {
   const providerSelection = useAgent(agentId, (agent) => agent.provider);
   const modelSelection = useAgent(agentId, (agent) => agent.model);
@@ -196,7 +189,7 @@ function ProfilerBody({
   const requestedView: ProfileView =
     typeof rawView === "string" && (profileViews as readonly string[]).includes(rawView)
       ? rawView
-      : "overview";
+      : initialView;
   const queryScopeKey = `${agentId}|${requestedView}|${scope}|${selectedModel ?? ""}|${selectedTurnId ?? ""}`;
   const spansScopeKey = `${agentId}|${scope}|${selectedModel ?? ""}|${selectedTurnId ?? ""}`;
 
@@ -357,7 +350,7 @@ function ProfilerBody({
     typeof rawView === "string" && (profileViews as readonly string[]).includes(rawView)
       ? rawView
       : hasNativeProfile
-        ? "overview"
+        ? initialView
         : "context";
 
   const baseSnapshot: ProfileSnapshot | null = nativeSnapshot
@@ -725,21 +718,5 @@ function ProfilerBody({
         </Pressable>
       </View>
     </View>
-  );
-}
-
-export function ContextPopover({
-  theme,
-  layout,
-  host,
-  embedded = false,
-  ...context
-}: PluginButtonContentProps & { embedded?: boolean }) {
-  const agentId = context.context === "agent" ? context.agentId : "";
-  const provider = useAgent(agentId, (agent) => agent.provider);
-  return (
-    <PopoverContainer compact={layout.compact} embedded={embedded}>
-      <ProfilerBody key={`${host.id}:${agentId}:${provider}`} agentId={agentId} theme={theme} layout={layout} host={host} />
-    </PopoverContainer>
   );
 }

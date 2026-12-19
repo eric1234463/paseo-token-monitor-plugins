@@ -1,4 +1,4 @@
-Track usage across Codex, Claude, Grok, Devin, Antigravity and Pi in Paseo. Composer pills show turn speed, cache freshness and context usage. The Token usage sidebar shows per-model history and daily charts.
+Track usage across Codex, Claude, Grok, Devin, Antigravity and Pi in Paseo. Composer pills show turn speed and cache freshness. The Token usage sidebar shows per-model history, daily charts and skill analysis.
 
 ## Setup
 
@@ -8,13 +8,13 @@ Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE
 
 ## Usage display
 
-On narrow screens, the Usage pill opens Speed, Cache and Context in one panel.
+On narrow screens, the Usage pill opens Speed and Cache in one panel.
 
 The tokens pill shows average throughput for the last completed turn, measured as reported output tokens divided by full elapsed time including tool runs and waits. The popover shows output count, elapsed seconds, and completion time in HKT (UTC+8). Running, failed, or missing turns keep the previous completed reading.
 
 The cache pill shows the cache ratio from the latest reported usage in the current chat with a countdown to expiry. Expiry assumes a five minute idle TTL and is a freshness hint rather than a billing signal. Claude, Codex, Devin, and Antigravity report cache reads; Grok cache ratio is unavailable.
 
-The Context pill separates reported capacity and output from estimated timeline content. Explore Context, Consumption, Waste and Automation to investigate repeated work. Cross-session analysis requires workspace opt-in.
+Paseo displays the basic context reading. In the Token usage sidebar, choose an agent and explore Context, Consumption, Waste and Automation to investigate repeated work. Cross-session Automation comparisons require workspace opt-in.
 
 ## Token history
 
@@ -23,6 +23,8 @@ The **Token usage** sidebar merges all supported providers (Codex, Claude, Grok,
 The date range defaults to the last 7 days in HKT (UTC+8), with daily, monthly, and custom From and To range options. Multi-day ranges include a unified daily stacked bar chart with **By provider** and **Cache vs fresh** modes plus an active-day average indicator. Each day total is total input plus output.
 
 ## Data access and limits
+
+The Token usage screen offers optional automatic recording on the daemon host, including when no panel is open. With consent, the plugin stores activity counters and pseudonymous identifiers in a private local SQLite database for 90 days. Weekly reports are generated locally on Mondays at 09:00 UTC+8 and retained for a year. You can pause, exclude a workspace or delete the analytics. A separately configured review agent may share report summaries with its model provider.
 
 The plugin reads local session logs, agent usage counters and saved speed readings under the daemon cache directory. It does not read account credentials or fetch subscription windows. Nothing is written to the source logs.
 

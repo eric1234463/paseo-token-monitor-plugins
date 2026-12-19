@@ -157,7 +157,9 @@ export function createCodexUsageParser(
   initialLineSeq = 0,
 ) {
   let model = initial?.model ?? "Unknown model";
-  let currentTurnId: string | null = initial?.currentTurnId ?? null;
+  const trustedBoundary = initial?.parserVersion === PROFILE_USAGE_PARSER_VERSION;
+  let currentTurnId: string | null = trustedBoundary ? initial.currentTurnId : null;
+  let awaitingTurnContext = trustedBoundary && Boolean(initial.awaitingTurnContext);
   let previous: CodexCounterState | undefined = initial?.previous ? { ...initial.previous } : undefined;
   let lineSeq = initialLineSeq;
   let missingIntervals = initial?.missingIntervals ?? 0;
@@ -167,13 +169,24 @@ export function createCodexUsageParser(
     lineSeq += 1;
     const row = obj(value);
     const payload = obj(row.payload);
+    if (row.type === "event_msg" && payload.type === "task_started") {
+      currentTurnId = asStr(payload.turn_id);
+      awaitingTurnContext = true;
+      return null;
+    }
+    if (row.type === "event_msg" && (payload.type === "task_complete" || payload.type === "turn_aborted")) {
+      currentTurnId = null;
+      awaitingTurnContext = false;
+      return null;
+    }
     if (row.type === "turn_context") {
       if (asStr(payload.model)) model = modelOf(payload.model);
-      if (asStr(payload.turn_id)) currentTurnId = asStr(payload.turn_id);
+      // Only the first context after an explicit start may inherit its ID.
+      currentTurnId = asStr(payload.turn_id) ?? (awaitingTurnContext ? currentTurnId : null);
+      awaitingTurnContext = false;
       return null;
     }
     if (row.type !== "event_msg" || payload.type !== "token_count") return null;
-    if (asStr(payload.turn_id)) currentTurnId = asStr(payload.turn_id);
 
     const info = obj(payload.info);
     if (!info.total_token_usage) return null;
@@ -291,7 +304,8 @@ export function createCodexUsageParser(
       sessionId,
       model,
       timestamp: parseTs(row.timestamp),
-      turnId: currentTurnId,
+      // A delayed count with its own ID must not retag later counts.
+      turnId: asStr(payload.turn_id) ?? currentTurnId,
       turnInferred: false,
       input: dInput,
       cacheRead: validCached,
@@ -311,7 +325,9 @@ export function createCodexUsageParser(
     getWarnings: () => warnings,
     getState: (): NonNullable<ProfileUsageResumeState["codex"]> => ({
       model,
+      parserVersion: PROFILE_USAGE_PARSER_VERSION,
       currentTurnId,
+      awaitingTurnContext,
       previous: previous ? { ...previous } : undefined,
       missingIntervals,
     }),
@@ -442,14 +458,16 @@ export function createAntigravityUsageParser(
   };
 }
 
-export function parseGrokDocument(value: unknown, sessionId: string, fileGen = "0"): ProfileUsageUnit[] {
+export function parseGrokDocument(value: unknown, sessionId: string, _fileGen = "0"): ProfileUsageUnit[] {
   const doc = obj(value);
   if (!Array.isArray(doc.turns)) throw new Error("Invalid Grok usage file.");
   const units: ProfileUsageUnit[] = [];
   for (let turnIdx = 0; turnIdx < doc.turns.length; turnIdx++) {
     const turn = obj(doc.turns[turnIdx]);
     const modelUsage = obj(turn.modelUsage);
-    const turnId = asStr(turn.turnId) ?? asStr(turn.id) ?? `turn-${turnIdx + 1}`;
+    const explicitTurnId = asStr(turn.turnId) ?? asStr(turn.id);
+    const turnId = explicitTurnId ?? `turn-${turnIdx + 1}`;
+    const turnInferred = !explicitTurnId;
     const ts = parseTs(turn.endedAt ?? turn.startedAt);
     for (const [model, rawUsage] of Object.entries(modelUsage)) {
       const usage = obj(rawUsage);
@@ -467,14 +485,16 @@ export function parseGrokDocument(value: unknown, sessionId: string, fileGen = "
       } else {
         nonReadInput = minus(totalInput, validCached);
       }
+      const normModel = modelOf(model);
       units.push({
-        id: `grok:${sessionId}:${fileGen}:turn:${turnIdx}:${model}`,
+        // Stable identity across atomic file replacements (no inode/fileGen dependency).
+        id: `grok:${sessionId}:turn:${turnId}:${normModel}`,
         provider: "grok",
         sessionId,
-        model: modelOf(model),
+        model: normModel,
         timestamp: ts,
         turnId,
-        turnInferred: false,
+        turnInferred,
         input: totalInput,
         cacheRead: validCached,
         nonReadInput,
@@ -490,11 +510,52 @@ export function parseGrokDocument(value: unknown, sessionId: string, fileGen = "
   return units;
 }
 
+function mapDevinSqliteRows(rows: Array<Record<string, unknown>>, fallbackSessionId?: string): ProfileUsageUnit[] {
+  const units: ProfileUsageUnit[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const sid = asStr(row.sessionId) ?? fallbackSessionId ?? "";
+    if (!sid) continue;
+    const fresh = count(row.inputTokens);
+    const read = count(row.cacheReadTokens);
+    const output = count(row.outputTokens);
+    if (fresh === null && read === null && output === null) continue;
+    const input = plus(fresh, read);
+    const msgId = asStr(row.messageId);
+    const dbRowId = typeof row.rowId === "number" || typeof row.rowId === "bigint" ? String(row.rowId) : null;
+    const flags: string[] = [];
+    const ctxIn = count(row.contextInputTokens);
+    if (ctxIn !== null && input !== null && ctxIn !== input) {
+      flags.push("context_input_differs_from_input_plus_reads");
+    }
+    units.push({
+      id: msgId ? `devin:${sid}:${msgId}` : dbRowId !== null ? `devin:${sid}:rowid:${dbRowId}` : `devin:${sid}:row:${i}`,
+      provider: "devin",
+      sessionId: sid,
+      model: modelOf(row.model),
+      timestamp: parseTs(row.createdAt),
+      turnId: asStr(row.turnId),
+      turnInferred: false,
+      input,
+      cacheRead: read,
+      nonReadInput: fresh,
+      cacheWrite: null,
+      output,
+      reasoning: null,
+      totalCostUsd: null,
+      provisional: PROVIDER_ACCOUNTING_META.devin.provisional,
+      diagnosticFlags: flags,
+    });
+  }
+  return units;
+}
+
 function readDevinSqliteUnits(dbPath: string, sessionId: string): ProfileUsageUnit[] {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const stmt = db.prepare(`
       SELECT
+        m.rowid AS rowId,
         m.session_id AS sessionId,
         s.model AS model,
         json_extract(m.chat_message, '$.message_id') AS messageId,
@@ -509,42 +570,39 @@ function readDevinSqliteUnits(dbPath: string, sessionId: string): ProfileUsageUn
       WHERE m.session_id = ?
         AND m.chat_message LIKE '%"role":"assistant"%'
         AND m.chat_message NOT LIKE '%"metrics":null%'
+      ORDER BY m.rowid ASC
     `);
     const rows = stmt.all(sessionId) as Array<Record<string, unknown>>;
-    const units: ProfileUsageUnit[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      const fresh = count(row.inputTokens);
-      const read = count(row.cacheReadTokens);
-      const output = count(row.outputTokens);
-      if (fresh === null && read === null && output === null) continue;
-      const input = plus(fresh, read);
-      const msgId = asStr(row.messageId);
-      const flags: string[] = [];
-      const ctxIn = count(row.contextInputTokens);
-      if (ctxIn !== null && input !== null && ctxIn !== input) {
-        flags.push("context_input_differs_from_input_plus_reads");
-      }
-      units.push({
-        id: msgId ? `devin:${sessionId}:${msgId}` : `devin:${sessionId}:row:${i}`,
-        provider: "devin",
-        sessionId,
-        model: modelOf(row.model),
-        timestamp: parseTs(row.createdAt),
-        turnId: asStr(row.turnId),
-        turnInferred: false,
-        input,
-        cacheRead: read,
-        nonReadInput: fresh,
-        cacheWrite: null,
-        output,
-        reasoning: null,
-        totalCostUsd: null,
-        provisional: PROVIDER_ACCOUNTING_META.devin.provisional,
-        diagnosticFlags: flags,
-      });
-    }
-    return units;
+    return mapDevinSqliteRows(rows, sessionId);
+  } finally {
+    db.close();
+  }
+}
+
+/** Read all Devin SQLite units across sessions using the identical stable unit ID format (`devin:<sessionId>:<msgId>`). */
+export function readAllDevinSqliteUnits(dbPath: string): ProfileUsageUnit[] {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const stmt = db.prepare(`
+      SELECT
+        m.rowid AS rowId,
+        m.session_id AS sessionId,
+        s.model AS model,
+        json_extract(m.chat_message, '$.message_id') AS messageId,
+        json_extract(m.chat_message, '$.metadata.created_at') AS createdAt,
+        json_extract(m.chat_message, '$.metadata.turn_id') AS turnId,
+        json_extract(m.chat_message, '$.metadata.metrics.input_tokens') AS inputTokens,
+        json_extract(m.chat_message, '$.metadata.metrics.cache_read_tokens') AS cacheReadTokens,
+        json_extract(m.chat_message, '$.metadata.metrics.output_tokens') AS outputTokens,
+        json_extract(m.chat_message, '$.metadata.metrics.context_input_tokens') AS contextInputTokens
+      FROM message_nodes m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE m.chat_message LIKE '%"role":"assistant"%'
+        AND m.chat_message NOT LIKE '%"metrics":null%'
+      ORDER BY m.rowid ASC
+    `);
+    const rows = stmt.all() as Array<Record<string, unknown>>;
+    return mapDevinSqliteRows(rows);
   } finally {
     db.close();
   }
@@ -987,7 +1045,9 @@ export async function readProfileUsage(
     };
   }
 
-  const roots = { ...defaultRoots, ...(options.roots ?? {}) } as Record<SupportedProvider, string> & {
+  const roots = (options.strictRoots
+    ? { ...(options.roots ?? {}) }
+    : { ...defaultRoots, ...(options.roots ?? {}) }) as Record<SupportedProvider, string> & {
     codexArchive?: string;
   };
   const resolved = await resolveSessionFile(provider, sessionId, roots, signal);
@@ -1085,7 +1145,8 @@ export async function readProfileUsage(
   // JSONL streaming providers: codex, claude, pi, antigravity
   const prior = options.resumeState;
   // Appends change mtime. Reject rotation, shrinkage and in-place rewrites.
-  const canResume = Boolean(prior && prior.fileGen === fileGen && startOffset === prior.offset &&
+  const canResume = Boolean(prior && (provider !== "codex" || prior.codex?.parserVersion === PROFILE_USAGE_PARSER_VERSION) &&
+    prior.fileGen === fileGen && startOffset === prior.offset &&
     startOffset > 0 && (info.size > prior.size || (info.size === prior.size && info.mtimeMs === prior.modified)) &&
     prior.boundaryDigest === await boundaryDigest(filePath, startOffset));
   const effectiveStartOffset = canResume ? startOffset : 0;

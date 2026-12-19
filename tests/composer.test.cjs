@@ -120,12 +120,11 @@ test("UsageIcon uses static Usage label without compact speed polling and polls 
   assert.equal(label, "—tok/s");
 });
 
-test("compact composer keeps one usage trigger and restores all three on desktop", async () => {
+test("compact composer keeps one usage trigger and restores Speed + Cache on desktop (no Context pill)", async () => {
   const component = () => null;
   const timestamps = [];
   const mocks = {
     "./client/usage": { UsageIcon: component, UsagePopover: component, CacheIcon: component, CachePopover: component },
-    "./client/context": { ContextIcon: component, ContextPopover: component },
     "./client/mobile-usage": { MobileUsagePopover: () => null },
     "./shared/usage": { providerId: () => "codex" },
     "./client/cache": { createCacheStore: () => ({ update(agent, at) { timestamps.push(at); } }) },
@@ -157,7 +156,7 @@ test("compact composer keeps one usage trigger and restores all three on desktop
   const agent = { id: "agent", workspaceId: "workspace", provider: "codex", updatedAt: "2026-01-01T00:00:00Z" };
   const snapshot = () => observer.snapshot({ entries: [{ agent }] });
   snapshot();
-  assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache", "usage-context"]);
+  assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache"]);
   const icon = pills[0].icon({ layout: { compact: true } });
   assert.equal(typeof icon.props.onCompact, "function");
   icon.props.onCompact(true);
@@ -166,10 +165,10 @@ test("compact composer keeps one usage trigger and restores all three on desktop
   assert.equal(Content({ layout: { compact: true } }).type, mocks["./client/mobile-usage"].MobileUsagePopover);
   assert.equal(Content({ layout: { compact: false } }).type, mocks["./client/usage"].UsagePopover);
   icon.props.onCompact(false);
-  assert.equal(pills.filter((pill) => pill.visible !== false).length, 3);
+  assert.equal(pills.filter((pill) => pill.visible !== false).length, 2);
   // Reconnection must not restart cache expiry or discard layout state.
   snapshot();
-  assert.equal(pills.length, 3);
+  assert.equal(pills.length, 2);
   assert.equal(timestamps[0], Date.parse(agent.updatedAt));
   assert.ok(pills.every(pill => !pill.removed));
   observer.snapshot({ entries: [] });
@@ -241,14 +240,12 @@ test("PopoverContainer embedded omits outer padding and ScrollView", () => {
 test("Standalone popovers wrap content in PopoverContainer with embedded defaulting to false", () => {
   const { PopoverContainer } = loadClientModule("client/popover.tsx");
   const { UsagePopover, CachePopover } = loadClientModule("client/usage.tsx");
-  const { ContextPopover } = loadClientModule("client/context.tsx");
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   const baseProps = makePopoverProps(false);
 
   const cases = [
     { element: UsagePopover(baseProps), expectedEmbedded: false },
     { element: CachePopover({ ...baseProps, cacheStore }), expectedEmbedded: false },
-    { element: ContextPopover(baseProps), expectedEmbedded: false },
   ];
   for (const { element, expectedEmbedded } of cases) {
     assert.equal(element.type.name, "PopoverContainer");
@@ -262,10 +259,9 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
 
   assert.equal(UsagePopover({ ...baseProps, embedded: true }).props.embedded, true);
   assert.equal(CachePopover({ ...baseProps, cacheStore, embedded: true }).props.embedded, true);
-  assert.equal(ContextPopover({ ...baseProps, embedded: true }).props.embedded, true);
 });
 
-test("MobileUsagePopover pins tab header and embeds Speed, Cache, and Context popovers without double scroll or padding", () => {
+test("MobileUsagePopover pins tab header and embeds Speed and Cache popovers only (no Context tab or context requests)", () => {
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   let initialSection;
   const { MobileUsagePopover: DefaultMobile } = loadClientModule("client/mobile-usage.tsx", {
@@ -281,12 +277,19 @@ test("MobileUsagePopover pins tab header and embeds Speed, Cache, and Context po
   DefaultMobile({ ...makePopoverProps(true), cacheStore });
   assert.equal(initialSection, "Speed");
 
-  for (const activeSection of ["Speed", "Cache", "Context"]) {
+  for (const activeSection of ["Speed", "Cache"]) {
+    const queryKeys = [];
     const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
       react: {
         useEffect: (effect) => effect(),
         useState: () => [activeSection, () => {}],
         useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
+      },
+      "@tanstack/react-query": {
+        useQuery: (opts) => {
+          if (Array.isArray(opts?.queryKey)) queryKeys.push(opts.queryKey[0]);
+          return { isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: undefined };
+        },
       },
     });
     const element = MobileUsagePopover({ ...makePopoverProps(true), cacheStore });
@@ -297,7 +300,7 @@ test("MobileUsagePopover pins tab header and embeds Speed, Cache, and Context po
     assert.equal(element.props.header.props.style.paddingTop, 4);
     assert.equal(element.props.header.props.style.paddingBottom, 12);
     const tabs = findElements(element.props.header, (n) => n.type === "Pressable" && n.props?.accessibilityRole === "tab");
-    assert.deepEqual(tabs.map((t) => t.props.accessibilityLabel), ["Speed", "Cache", "Context"]);
+    assert.deepEqual(tabs.map((t) => t.props.accessibilityLabel), ["Speed", "Cache"]);
 
     const outer = element.type(element.props);
     const scroll = outer.props.children[1];
@@ -311,7 +314,55 @@ test("MobileUsagePopover pins tab header and embeds Speed, Cache, and Context po
     const innerView = innerWrapper.type(innerWrapper.props);
     assert.equal(innerView.type, "View");
     assert.deepEqual(plain(innerView.props.style), { width: "100%", gap: 12 });
+    assert.equal(queryKeys.includes("token-context"), false, "MobileUsagePopover must not issue hidden context requests");
+    assert.equal(queryKeys.includes("token-profiler"), false, "MobileUsagePopover must not issue hidden profiler requests");
   }
+});
+
+test("skill costs separate ID and window results, preserve unknowns, and show unallocated units", () => {
+  const { SkillCostResults } = loadClientModule("client/skill-costs.tsx");
+  const common = { skill: "diagnose", turns: 1, inputTokens: 1200, nonReadInputTokens: 150, outputTokens: 20 };
+  const data = {
+    weekId: "2026-W51", totalUnits: 10, unmatchedUnits: 3, ambiguousUnits: 1, sharedUnits: 2, unassignedUnits: 1,
+    rows: [
+      { ...common, provider: "pi", method: "window", units: 2, outputTokens: null, reportedCostUsd: null, provisional: true, partial: true },
+      { ...common, provider: "codex", method: "exact", units: 1, reportedCostUsd: 0.02, provisional: false, partial: false },
+    ],
+  };
+  const content = collectText(SkillCostResults({ data, theme: { colors: {} } })).join("");
+  const [exact, window] = content.split("Time-window estimate");
+  assert.match(exact, /Exact turn ID.*diagnose · Codex.*Input 1,200.*Non-read 150.*Output 20.*\$0\.0200/);
+  assert.doesNotMatch(exact, /Pi|Provisional|Partial/);
+  assert.match(window, /diagnose · Pi.*Provisional.*Partial.*Output N\/A.*Reported USD N\/A/);
+  assert.doesNotMatch(window, /Codex/);
+  assert.match(window, /Shared 2.*No skill 1.*Ambiguous 1.*Unmatched 3/);
+});
+
+test("skill trends show per-turn distributions, performance changes, versions and missing samples", () => {
+  const { SkillTrends } = loadClientModule("client/skill-trends.tsx");
+  const { computeDistribution: stats } = require("../.test-build/shared/skill-trends.js");
+  const sample = {
+    totalTokens: stats([50, 100, 150]), freshTokens: stats([35, 70]),
+    durationMs: stats([1000, 4000, 10000]), reportedCostUsd: stats([]),
+    turns: 3, completed: 2, partialWeek: false, fingerprints: [], unknownVersions: 0,
+  };
+  const series = {
+    provider: "pi", model: "demo", skill: "alpha", method: "mixed", provisional: true,
+    weeks: [
+      { ...sample, weekId: "2026-W53", totalTokens: stats([100, 200, 300]) },
+      { ...sample, weekId: "2027-W01" },
+    ],
+    versions: [{ ...sample, fingerprint: "00000a0bbbbb", firstWeekId: "2026-W53", lastWeekId: "2027-W01" }],
+  };
+  const content = collectText(SkillTrends({ trends: [series], theme: { colors: {} } })).join(" ");
+  assert.match(content, /alpha · Pi.*demo.*Mixed ID and window.*Provisional/);
+  assert.match(content, /2\/3 completed/);
+  assert.match(content, /Total tokens · Mean 100 P50 100 P90 140/);
+  assert.match(content, /Fresh \+ output.*2 of 3 turns/);
+  assert.match(content, /Elapsed · Mean 5.0s P50 4.0s P90 8.8s/);
+  assert.match(content, /Reported USD · Mean N\/A/);
+  assert.match(content, /P50 -50.0% vs previous week/);
+  assert.match(content, /26-W53.*27-W01.*00000a0/);
 });
 
 function collectText(node, out = []) {
@@ -337,124 +388,11 @@ function collectText(node, out = []) {
   return out;
 }
 
-test("ContextPopover separates metadata from content, works without commands(), and bounds visible rows", () => {
-  const skillRows = Array.from({ length: 10 }, (_, idx) => ({
-    name: `skill-${idx + 1}`,
-    used: true,
-    reads: idx === 0 ? 2 : 1,
-    unmeasuredReads: 0,
-    contentTokens: 500 - idx * 20,
-    metadataTokens: null,
-    signals: { read: true, toolCall: false, slashMention: false },
-  }));
-  const breakdown = {
-    usedTokens: 12000,
-    maxTokens: 100000,
-    estimatedTokens: 6000,
-    itemCount: 1000,
-    truncated: true,
-    parts: [
-      { part: "tools", tokens: 6000, items: 11, sharePct: 100, inputTokens: 200, outputTokens: 5800 },
-    ],
-    topTools: [],
-    overheadTokens: 6000,
-    skills: skillRows,
-    usedSkillsCount: 14,
-    loadedSkillsCount: null,
-    skillReads: 16,
-    unmeasuredSkillReads: 0,
-    skillContentTokens: 5200,
-    skillMetadataTokens: null,
-    usedSkillMetadataTokens: null,
-    skillsAvailable: false,
-    fetchedAt: "2026-12-15T16:00:00.000Z",
-  };
-  const { ContextPopover } = loadClientModule("client/context.tsx", {
-    "@tanstack/react-query": {
-      useQuery: () => ({ isPending: false, isFetching: false, isError: false, refetch: async () => {}, data: breakdown }),
-    },
-  });
-  const tree = ContextPopover(makePopoverProps(false));
-  const text = collectText(tree).join("\n");
-  assert.match(text, /14 used · 16 reads/);
-  assert.match(text, /~5,200 tokens · 16 reads/);
-  assert.match(text, /Unavailable/);
-  assert.match(text, /skill-1/);
-  assert.match(text, /skill-8/);
-  assert.doesNotMatch(text, /\bskill-9\b/);
-  assert.match(text, /Show all 10 listed skills/);
-  assert.match(text, /Showing 8 of 14 used skills \(10 listed; totals include all 14\)/);
-  assert.match(text, /latest 1000 items were scanned/);
-  assert.match(text, /Tool calls or MCP tools/);
-  assert.match(text, /exceed capped part rows/);
-  assert.match(text, /not guaranteed still resident after compaction/);
-
-  // Expanded state + available metadata shows both content and metadata totals separately.
-  const { ContextPopover: ExpandedPopover } = loadClientModule("client/context.tsx", {
-    react: {
-      useEffect: (effect) => effect(),
-      useState: () => [true, () => {}],
-      useSyncExternalStore: (_sub, getSnapshot) => getSnapshot(),
-    },
-    "@tanstack/react-query": {
-      useQuery: () => ({
-        isPending: false, isFetching: false, isError: false, refetch: async () => {},
-        data: {
-          ...breakdown,
-          truncated: false,
-          usedSkillsCount: 10,
-          loadedSkillsCount: 25,
-          skillMetadataTokens: 1200,
-          usedSkillMetadataTokens: 480,
-          skillsAvailable: true,
-          skills: skillRows.map((row, idx) => ({
-            ...row,
-            metadataTokens: 48,
-            signals: idx === 9 ? { read: false, toolCall: false, slashMention: true } : row.signals,
-            reads: idx === 9 ? 0 : row.reads,
-            contentTokens: idx === 9 ? 0 : row.contentTokens,
-          })),
-        },
-      }),
-    },
-  });
-  const expandedText = collectText(ExpandedPopover(makePopoverProps(false))).join("\n");
-  assert.match(expandedText, /10 of 25 used · 16 reads/);
-  assert.match(expandedText, /~1,200 tokens \(25 loaded, ~480 used\)/);
-  assert.match(expandedText, /\bskill-10\b/);
-  assert.match(expandedText, /0 reads · \/mention/);
-  assert.match(expandedText, /meta ~48/);
-  assert.match(expandedText, /Show fewer skills/);
-
-  // Completed reads without returned text (e.g. Antigravity read_file) show unavailable content rather than 0.
-  const { ContextPopover: UnmeasuredPopover } = loadClientModule("client/context.tsx", {
-    "@tanstack/react-query": {
-      useQuery: () => ({
-        isPending: false, isFetching: false, isError: false, refetch: async () => {},
-        data: {
-          ...breakdown,
-          truncated: false,
-          usedSkillsCount: 1,
-          skillReads: 2,
-          unmeasuredSkillReads: 2,
-          skillContentTokens: null,
-          skills: [{
-            name: "paseo-plugin",
-            used: true,
-            reads: 2,
-            unmeasuredReads: 2,
-            contentTokens: null,
-            metadataTokens: null,
-            signals: { read: true, toolCall: false, slashMention: false },
-          }],
-        },
-      }),
-    },
-  });
-  const unmeasuredText = collectText(UnmeasuredPopover(makePopoverProps(false))).join("\n");
-  assert.match(unmeasuredText, /Unavailable · 2 reads \(no returned text\)/);
-  assert.match(unmeasuredText, /Content unavailable/);
-  assert.doesNotMatch(unmeasuredText, /~0/);
+test("client/context.tsx exports only ProfilerBody (no standalone ContextIcon or ContextPopover pill)", () => {
+  const ctx = loadClientModule("client/context.tsx");
+  assert.equal(typeof ctx.ProfilerBody, "function");
+  assert.equal(ctx.ContextIcon, undefined);
+  assert.equal(ctx.ContextPopover, undefined);
 });
 
 function findElements(node, predicate, out = []) {

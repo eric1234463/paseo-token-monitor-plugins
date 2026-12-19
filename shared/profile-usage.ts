@@ -7,7 +7,7 @@ import type {
 } from "./profiler";
 import type { SupportedProvider } from "./providers";
 
-export const PROFILE_USAGE_PARSER_VERSION = "2026-12-16.1" as const;
+export const PROFILE_USAGE_PARSER_VERSION = "2026-12-19.1" as const;
 
 export interface ProviderReconciliationRecord {
   status: "verified" | "unverified";
@@ -144,7 +144,9 @@ export interface ProfileUsageResumeState {
   /** Carried parser state for streaming stateful providers (Codex cumulative counters, Antigravity lastModel). */
   codex?: {
     model: string;
+    parserVersion?: string;
     currentTurnId: string | null;
+    awaitingTurnContext?: boolean;
     previous?: {
       input: number | null;
       cached: number | null;
@@ -162,6 +164,8 @@ export interface ProfileUsageResumeState {
 export interface ProfileUsageOptions {
   /** Optional override for provider log roots (primarily for tests/fixtures). */
   roots?: Partial<Record<SupportedProvider, string>> & { codexArchive?: string };
+  /** When true, treat `roots` as an exclusive allowlist without falling back to `defaultRoots`. */
+  strictRoots?: boolean;
   /** Optional completed turn intervals on a trusted shared clock for inferred turn attribution. */
   turnIntervals?: readonly ProfileUsageTurnInterval[];
   /** Optional byte offset cursor for resuming large native log reads (> 16 MiB). */

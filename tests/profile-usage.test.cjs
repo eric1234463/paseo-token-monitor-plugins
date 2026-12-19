@@ -630,3 +630,51 @@ test("a split Pi record is counted once, and regrowth after copytruncate rebuild
     assert.equal((await read(second)).sessionTotals.output.value, 7);
   });
 });
+
+test("Codex turn boundaries prevent stale exact skill attribution across chunks", () => {
+  const { createCodexUsageParser } = require("../.test-build/server/profile-usage.js");
+  const { computeSkillCosts } = require("../.test-build/shared/skill-costs.js");
+  let parser = createCodexUsageParser("session");
+  const event = (type, fields = {}) => parser.parseLine({
+    type: "event_msg", timestamp: "2026-12-19T02:00:00Z", payload: { type, ...fields },
+  });
+  const context = (turn_id) => parser.parseLine({ type: "turn_context", payload: { turn_id } });
+  let total = 0;
+  const usage = (turn_id) => event("token_count", {
+    turn_id,
+    info: {
+      total_token_usage: { input_tokens: total += 100, cached_input_tokens: 0, output_tokens: 10 },
+      last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 },
+    },
+  });
+
+  context("a");
+  assert.equal(usage().turnId, "a");
+  event("task_complete", { turn_id: "a" });
+  event("task_started");
+  context();
+  const anonymous = usage();
+  const unit = {
+    provider: "codex", sessionKey: "session", turnKey: anonymous.turnId, timestampMs: anonymous.timestamp,
+    inputTokens: anonymous.input, nonReadInputTokens: anonymous.nonReadInput, outputTokens: anonymous.output,
+    reportedCostUsd: null, provisional: false,
+  };
+  const turns = ["a", "b"].map((turnKey, i) => ({
+    provider: "codex", sessionKey: "session", turnKey, endMs: unit.timestampMs - (1 - i) * 1000,
+    latencyMs: 1000, skillBucket: "single_skill", skillLabel: i ? "beta" : "alpha",
+  }));
+  const result = computeSkillCosts([unit], turns);
+  assert.deepEqual(result.rows.map(r => [r.skill, r.method, r.inputTokens]), [["beta", "window", 100]]);
+
+  event("task_started", { turn_id: "c" });
+  parser = createCodexUsageParser("session", "0", parser.getState());
+  context();
+  assert.equal(usage().turnId, "c");
+  context();
+  assert.equal(usage().turnId, null);
+  context("d");
+  event("turn_aborted");
+  assert.equal(usage().turnId, null);
+  assert.equal(usage("direct").turnId, "direct");
+  assert.equal(usage().turnId, null);
+});

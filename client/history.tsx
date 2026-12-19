@@ -17,6 +17,7 @@ import { providerSpec } from "../shared/providers";
 import { formatHkt } from "../shared/usage";
 import type { SupportedProvider } from "../shared/usage";
 import { DailyTokenChart, modelSegmentColor, providerBaseColor, toneColor } from "./bar-chart";
+import { AgentProfilerAndWorkspaceSection, AnalyticsHistoryCard } from "./analytics-panel";
 
 type SortKey = "total" | "fresh" | "cache" | "output";
 
@@ -212,6 +213,7 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
   const [selectedModelKey, setSelectedModelKey] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>("total");
   const [showSources, setShowSources] = useState(false);
+  const [analyticsEpoch, setAnalyticsEpoch] = useState(0);
 
   const read = useRpc(historyRpc);
   const query = useQuery({
@@ -331,6 +333,15 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
         </View>
         {pillButton(query.isFetching ? "Refreshing…" : "Refresh", () => { void query.refetch(); }, false, query.isFetching)}
       </View>
+
+      <AnalyticsHistoryCard theme={theme} compact={layout.compact} hostId={host.id} invalidationEpoch={analyticsEpoch} />
+
+      <AgentProfilerAndWorkspaceSection
+        theme={theme}
+        layout={layout}
+        host={host}
+        onInvalidated={() => setAnalyticsEpoch((n) => n + 1)}
+      />
 
       {/* Period & Date Range Controls */}
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>

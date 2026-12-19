@@ -1,7 +1,6 @@
 import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import type { PaseoAgent, OwnedSubscription, PaseoAgentListResult } from "@getpaseo/client";
 import { CacheIcon, CachePopover, UsageIcon, UsagePopover } from "./client/usage";
-import { ContextIcon, ContextPopover } from "./client/context";
 import { providerId } from "./shared/usage";
 import { createCacheStore } from "./client/cache";
 import type { CacheStore } from "./client/cache";
@@ -37,18 +36,16 @@ export default function contribute(client: PluginClientContext) {
       registrations[0].update({ title: compact ? "Token usage" : "Average tokens per second" });
       for (const registration of registrations.slice(1)) registration.update({ visible: !compact });
     };
-    const registrations = (["tokens", "cache", "context"] as const).map((section) => {
+    const registrations = (["tokens", "cache"] as const).map((section) => {
       let registration: PluginButtonRegistration;
       const onLabel = (label: string) => registration?.update({ label });
-      const titles = { tokens: "Average tokens per second", cache: "Prompt cache expiry", context: "Context window breakdown" };
-      const labels = { tokens: "Speed…", cache: "Cache…", context: "Context…" };
-      const Icon = section === "context"
-        ? (props: PluginButtonIconProps) => <ContextIcon {...props} onLabel={onLabel} />
-        : section === "cache" ? (props: PluginButtonIconProps) => <CacheIcon {...props} cacheStore={cacheStore} onLabel={onLabel} />
+      const titles = { tokens: "Average tokens per second", cache: "Prompt cache expiry" };
+      const labels = { tokens: "Speed…", cache: "Cache…" };
+      const Icon = section === "cache"
+        ? (props: PluginButtonIconProps) => <CacheIcon {...props} cacheStore={cacheStore} onLabel={onLabel} />
         : (props: PluginButtonIconProps) => <UsageIcon {...props} onLabel={onLabel} onCompact={onCompact} />;
-      const Content = section === "context"
-        ? (props: PluginButtonContentProps) => <ContextPopover {...props} />
-        : section === "cache" ? (props: PluginButtonContentProps) => <CachePopover {...props} cacheStore={cacheStore} />
+      const Content = section === "cache"
+        ? (props: PluginButtonContentProps) => <CachePopover {...props} cacheStore={cacheStore} />
         : (props: PluginButtonContentProps) => props.layout.compact
           ? <MobileUsagePopover {...props} cacheStore={cacheStore} />
           : <UsagePopover {...props} />;
