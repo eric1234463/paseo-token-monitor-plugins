@@ -1,4 +1,4 @@
-Track usage across Codex, Claude, Grok, Devin, Antigravity and Pi in Paseo. Composer pills show turn speed and cache freshness. The Token usage sidebar shows per-model history, daily charts and skill analysis.
+Track usage across Codex, Claude, Grok, Devin, Antigravity and Pi in Paseo. Composer pills show turn speed, cache freshness and a breakdown of the current session. The Token usage sidebar shows per-model history, daily charts and skill analysis.
 
 ## Setup
 
@@ -8,7 +8,7 @@ Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE
 
 ## Usage display
 
-On narrow screens, the Usage pill opens Speed and Cache in one panel.
+On narrow screens, the Usage pill opens Speed, Cache and Breakdown in one panel. Open Breakdown to see estimated tokens and the share of visible session text for each category. The popover flags partial scans.
 
 The tokens pill shows average throughput for the last completed turn, measured as reported output tokens divided by full elapsed time including tool runs and waits. The popover shows output count, elapsed seconds, and completion time in HKT (UTC+8). Running, failed, or missing turns keep the previous completed reading.
 

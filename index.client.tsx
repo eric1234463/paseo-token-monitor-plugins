@@ -6,6 +6,7 @@ import { createCacheStore } from "./client/cache";
 import type { CacheStore } from "./client/cache";
 import { TokenHistory } from "./client/history";
 import { MobileUsagePopover } from "./client/mobile-usage";
+import { BreakdownPopover } from "./client/breakdown";
 
 export default function contribute(client: PluginClientContext) {
   client.addSurface("token-history", TokenHistory);
@@ -55,7 +56,15 @@ export default function contribute(client: PluginClientContext) {
       });
       return registration;
     });
-    pills.set(agent.id, { workspaceId: agent.workspaceId, provider: agent.provider, cacheStore, registrations });
+    // Keep the trigger static. Only the open popover needs this agent's timeline.
+    registrations.push(client.addComposerPill({
+      id: "usage-context", workspaceId, agentId: agent.id,
+      button: {
+        title: "Session context breakdown", label: "Breakdown", icon: "ChartPie",
+        behavior: { kind: "popover", Content: BreakdownPopover },
+      },
+    }));
+    pills.set(agent.id, { workspaceId, provider: agent.provider, cacheStore, registrations });
   };
   void client.paseo.agents.list({ scope: "active", subscribe: {}, signal: lifetime.signal }).then((directory) => {
     if (lifetime.signal.aborted) return directory.subscription.release();

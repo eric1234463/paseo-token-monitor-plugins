@@ -2,10 +2,11 @@ import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { CacheStore } from "./cache";
+import { BreakdownPopover } from "./breakdown";
 import { POPOVER_PADDING, PopoverContainer } from "./popover";
 import { CachePopover, UsagePopover } from "./usage";
 
-const sections = ["Speed", "Cache"] as const;
+const sections = ["Speed", "Cache", "Breakdown"] as const;
 
 export function MobileUsagePopover(props: PluginButtonContentProps & { cacheStore: CacheStore }) {
   const [section, setSection] = useState<typeof sections[number]>("Speed");
@@ -66,6 +67,7 @@ export function MobileUsagePopover(props: PluginButtonContentProps & { cacheStor
   return (
     <PopoverContainer scrollKey={section} compact={props.layout.compact} header={header}>
       {section === "Cache" ? <CachePopover {...props} embedded />
+        : section === "Breakdown" ? <BreakdownPopover {...props} embedded />
         : <UsagePopover {...props} embedded />}
     </PopoverContainer>
   );

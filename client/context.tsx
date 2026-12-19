@@ -3,7 +3,7 @@ import type { PluginButtonContentProps } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { contextBreakdownRpc } from "../shared/context";
+import { useContextBreakdown } from "./breakdown";
 import {
   PROFILE_DEFAULT_PAGE_SIZE,
   profileConsentRpc,
@@ -38,22 +38,6 @@ import { ProfilerConsumptionView } from "./profiler-consumption";
 import { ProfilerContextView } from "./profiler-context";
 import { ProfilerOverviewView } from "./profiler-overview";
 import { ProfilerWasteView } from "./profiler-waste";
-
-function useContextBreakdown(agentId: string, hostId: string, enabled = true) {
-  const provider = useAgent(agentId, (agent) => agent.provider);
-  const read = useRpc(contextBreakdownRpc);
-  return useQuery({
-    queryKey: ["token-context", hostId, agentId, provider],
-    queryFn: ({ signal }) => {
-      if (signal?.aborted) throw new Error("Cancelled");
-      return read({ agentId });
-    },
-    enabled: Boolean(agentId) && enabled,
-    staleTime: 10_000,
-    refetchInterval: 15_000,
-    retry: false,
-  });
-}
 
 function useSpeedFallback(agentId: string, hostId: string, enabled: boolean) {
   const provider = useAgent(agentId, (agent) => agent.provider);

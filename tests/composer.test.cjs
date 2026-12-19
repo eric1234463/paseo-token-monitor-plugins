@@ -120,12 +120,13 @@ test("UsageIcon uses static Usage label without compact speed polling and polls 
   assert.equal(label, "—tok/s");
 });
 
-test("compact composer keeps one usage trigger and restores Speed + Cache on desktop (no Context pill)", async () => {
+test("compact composer keeps one trigger and restores Speed, Cache and a static Breakdown pill on desktop", async () => {
   const component = () => null;
   const timestamps = [];
   const mocks = {
     "./client/usage": { UsageIcon: component, UsagePopover: component, CacheIcon: component, CachePopover: component },
     "./client/mobile-usage": { MobileUsagePopover: () => null },
+    "./client/breakdown": { BreakdownPopover: () => null },
     "./shared/usage": { providerId: () => "codex" },
     "./client/cache": { createCacheStore: () => ({ update(agent, at) { timestamps.push(at); } }) },
     "./client/history": { TokenHistory: component },
@@ -143,8 +144,8 @@ test("compact composer keeps one usage trigger and restores Speed + Cache on des
   const release = () => {};
   const cleanup = exports.default({
     addSurface() {}, addSidebarItem() {},
-    addComposerPill({ id, button }) {
-      const entry = { id, ...button, removed: false };
+    addComposerPill({ id, agentId, workspaceId, button }) {
+      const entry = { id, agentId, workspaceId, ...button, removed: false };
       pills.push(entry);
       return { update: (patch) => Object.assign(entry, patch), remove: () => { entry.removed = true; } };
     },
@@ -156,7 +157,12 @@ test("compact composer keeps one usage trigger and restores Speed + Cache on des
   const agent = { id: "agent", workspaceId: "workspace", provider: "codex", updatedAt: "2026-01-01T00:00:00Z" };
   const snapshot = () => observer.snapshot({ entries: [{ agent }] });
   snapshot();
-  assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache"]);
+  assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache", "usage-context"]);
+  assert.equal(pills[2].label, "Breakdown");
+  assert.equal(typeof pills[2].icon, "string");
+  assert.equal(pills[2].agentId, agent.id);
+  assert.equal(pills[2].workspaceId, agent.workspaceId);
+  assert.equal(pills[2].behavior.Content, mocks["./client/breakdown"].BreakdownPopover);
   const icon = pills[0].icon({ layout: { compact: true } });
   assert.equal(typeof icon.props.onCompact, "function");
   icon.props.onCompact(true);
@@ -165,10 +171,10 @@ test("compact composer keeps one usage trigger and restores Speed + Cache on des
   assert.equal(Content({ layout: { compact: true } }).type, mocks["./client/mobile-usage"].MobileUsagePopover);
   assert.equal(Content({ layout: { compact: false } }).type, mocks["./client/usage"].UsagePopover);
   icon.props.onCompact(false);
-  assert.equal(pills.filter((pill) => pill.visible !== false).length, 2);
+  assert.equal(pills.filter((pill) => pill.visible !== false).length, 3);
   // Reconnection must not restart cache expiry or discard layout state.
   snapshot();
-  assert.equal(pills.length, 2);
+  assert.equal(pills.length, 3);
   assert.equal(timestamps[0], Date.parse(agent.updatedAt));
   assert.ok(pills.every(pill => !pill.removed));
   observer.snapshot({ entries: [] });
@@ -261,7 +267,7 @@ test("Standalone popovers wrap content in PopoverContainer with embedded default
   assert.equal(CachePopover({ ...baseProps, cacheStore, embedded: true }).props.embedded, true);
 });
 
-test("MobileUsagePopover pins tab header and embeds Speed and Cache popovers only (no Context tab or context requests)", () => {
+test("MobileUsagePopover mounts context only on the Breakdown tab and never mounts the profiler", () => {
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   let initialSection;
   const { MobileUsagePopover: DefaultMobile } = loadClientModule("client/mobile-usage.tsx", {
@@ -277,7 +283,7 @@ test("MobileUsagePopover pins tab header and embeds Speed and Cache popovers onl
   DefaultMobile({ ...makePopoverProps(true), cacheStore });
   assert.equal(initialSection, "Speed");
 
-  for (const activeSection of ["Speed", "Cache"]) {
+  for (const activeSection of ["Speed", "Cache", "Breakdown"]) {
     const queryKeys = [];
     const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
       react: {
@@ -300,7 +306,7 @@ test("MobileUsagePopover pins tab header and embeds Speed and Cache popovers onl
     assert.equal(element.props.header.props.style.paddingTop, 4);
     assert.equal(element.props.header.props.style.paddingBottom, 12);
     const tabs = findElements(element.props.header, (n) => n.type === "Pressable" && n.props?.accessibilityRole === "tab");
-    assert.deepEqual(tabs.map((t) => t.props.accessibilityLabel), ["Speed", "Cache"]);
+    assert.deepEqual(tabs.map((t) => t.props.accessibilityLabel), ["Speed", "Cache", "Breakdown"]);
 
     const outer = element.type(element.props);
     const scroll = outer.props.children[1];
@@ -314,7 +320,7 @@ test("MobileUsagePopover pins tab header and embeds Speed and Cache popovers onl
     const innerView = innerWrapper.type(innerWrapper.props);
     assert.equal(innerView.type, "View");
     assert.deepEqual(plain(innerView.props.style), { width: "100%", gap: 12 });
-    assert.equal(queryKeys.includes("token-context"), false, "MobileUsagePopover must not issue hidden context requests");
+    assert.equal(queryKeys.includes("token-context"), activeSection === "Breakdown");
     assert.equal(queryKeys.includes("token-profiler"), false, "MobileUsagePopover must not issue hidden profiler requests");
   }
 });
@@ -388,11 +394,45 @@ function collectText(node, out = []) {
   return out;
 }
 
-test("client/context.tsx exports only ProfilerBody (no standalone ContextIcon or ContextPopover pill)", () => {
-  const ctx = loadClientModule("client/context.tsx");
-  assert.equal(typeof ctx.ProfilerBody, "function");
-  assert.equal(ctx.ContextIcon, undefined);
-  assert.equal(ctx.ContextPopover, undefined);
+test("Breakdown shows only this session's visible token shares, ordered by size, with honest coverage and missing states", async () => {
+  let state = { isPending: true };
+  const calls = [];
+  let query;
+  const { BreakdownPopover } = loadClientModule("client/breakdown.tsx", {
+    "@getpaseo/plugin/client": {
+      useAgent: (_, select) => select({ provider: "pi" }),
+      useRpc: rpc => args => calls.push([rpc.name, args.agentId]),
+    },
+    "@tanstack/react-query": { useQuery: opts => { query = opts; return state; } },
+  });
+  const render = (agentId = "agent-1") => BreakdownPopover({ ...makePopoverProps(), agentId });
+  const content = () => collectText(render()).join(" ");
+  assert.match(content(), /Loading/);
+  assert.deepEqual([...query.queryKey], ["token-context", "host-1", "agent-1", "pi"]);
+  await query.queryFn({});
+  render("other");
+  await query.queryFn({});
+  assert.deepEqual(calls, [["context.breakdown", "agent-1"], ["context.breakdown", "other"]]);
+  state = { isError: true };
+  assert.match(content(), /unavailable/i);
+  state = { data: { parts: [], estimatedTokens: 0 } };
+  assert.match(content(), /No visible/i);
+  state = { data: {
+    estimatedTokens: 2000, usedTokens: 98765, maxTokens: 123456, truncated: true,
+    parts: [
+      { part: "user", tokens: 500, sharePct: 25 },
+      { part: "other", tokens: 0, sharePct: 0 },
+      { part: "tools", tokens: 1500, sharePct: 75 },
+    ],
+  } };
+  const text = content();
+  assert.match(text, /Estimated.*visible/i);
+  assert.match(text, /Partial/i);
+  assert.match(text, /Tool calls.*1,500.*75.*%.*User messages.*500.*25.*%/);
+  assert.doesNotMatch(text, /System & other|98,?765|123,?456|Pause|Resume|Profiler|Recording/);
+  assert.equal(findElements(render(), n => n.type === "Pressable").length, 0);
+  state.data.truncated = false;
+  assert.doesNotMatch(content(), /Partial/i);
 });
 
 function findElements(node, predicate, out = []) {

@@ -58,8 +58,10 @@ Open **Token usage → Choose agent** in the sidebar, select a session and open 
 - **Waste** ranks candidates such as repeated reads and large results. Open evidence to inspect contributing events. Overlap counts once in the headline. Affected volume is not a prediction of savings.
 - **Automation** finds repeated read sequences locally. Opt in per workspace to compare sessions and label attempts by workload, workflow version and outcome. Use anonymous labels. Summaries use a rolling 30-day window in the host's private profiler cache. Opting out removes saved workspace summaries. Suggestions never execute commands.
 
-On narrow screens, **Usage** opens Speed and Cache in one panel.
-Wide layouts show two separate pills. Paseo displays basic context usage. Use its native Usage view for
+Open **Breakdown** for estimated token counts and shares of the visible text in the current session, largest category first. A partial scan is marked in the popover. The pill itself never reads the timeline.
+
+On narrow screens, **Usage** opens Speed, Cache and Breakdown in one panel.
+Wide layouts show three separate pills. Paseo displays basic context usage. Use its native Usage view for
 account limits and reset times. The plugin no longer issues STOP warnings.
 
 ## Token usage sidebar

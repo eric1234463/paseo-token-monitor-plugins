@@ -1142,7 +1142,7 @@ test("Context view hides utilization % when max absent, supports Load more spans
   assert.equal(clearedModel, null);
 });
 
-test("MobileUsagePopover shows only Speed and Cache tabs at 320px compact layout without Context or Profiler RPCs", () => {
+test("MobileUsagePopover offers Breakdown at 320px without requesting context or profiler data on the Speed tab", () => {
   const queryKeys = [];
   const cacheStore = { subscribe: () => () => {}, getSnapshot: () => ({ ratio: 50, updatedAtMs: Date.now() }) };
   const { MobileUsagePopover } = loadClientModule("client/mobile-usage.tsx", {
@@ -1162,8 +1162,9 @@ test("MobileUsagePopover shows only Speed and Cache tabs at 320px compact layout
   const text = collectText(tree).join("\n");
   assert.match(text, /Speed/);
   assert.match(text, /Cache/);
+  assert.match(text, /Breakdown/);
   assert.doesNotMatch(text, /\bContext\b/);
-  assert.equal(queryKeys.includes("token-context"), false, "MobileUsagePopover must not invoke contextBreakdownRpc");
+  assert.equal(queryKeys.includes("token-context"), false, "Speed must not invoke contextBreakdownRpc");
   assert.equal(queryKeys.includes("token-profiler"), false, "MobileUsagePopover must not invoke profileRpc");
 });
 
@@ -1403,6 +1404,7 @@ test("L1/M5/L2: scoped cache isolates scope/view changes, exposes refresh error 
 
 test("UI/UX conformance: semantic colors only, heading 18px, >=12px text, >=44px touch targets, no duplicate nav, and cursor/agent isolation", () => {
   const clientFiles = [
+    "client/breakdown.tsx",
     "client/context.tsx",
     "client/profiler-adapter.tsx",
     "client/profiler-components.tsx",
