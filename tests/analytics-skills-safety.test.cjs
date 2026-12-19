@@ -806,3 +806,15 @@ test("conflicting SKILL.md reads within one turn cannot identify an observed ver
   assert.equal(conflict.readCount, 3);
   assert.equal(conflict.versionFingerprint, null);
 });
+
+test("unavailable skill read output propagates through single and repeated observations", () => {
+  const observe = (...outputs) => extractTurnSkillEvidence(outputs.map(output => ({ item: {
+    type: "tool_call", name: "exec_command", status: "completed",
+    detail: { type: "unknown", input: { cmd: "cat /skills/alpha/SKILL.md" }, output },
+  }})));
+  assert.equal(observe().totalSkillLoadTokensEst, 0);
+  for (const row of [observe(null), observe("known", null), observe(null, "known")]) {
+    assert.equal(row.observations[0].loadTokensEst, null);
+    assert.equal(row.totalSkillLoadTokensEst, null);
+  }
+});

@@ -110,7 +110,7 @@ export interface WeeklySkillRow {
   singleSkillTurns: number;
   sharedTurns: number;
   versionFingerprints: string[];
-  estimatedLoadTokens: number;
+  estimatedLoadTokens: number | null;
   alignedSingleSkillTurns: number;
   medianAlignedInputTokens: number | null;
   medianAlignedNonReadTokens: number | null;
@@ -168,7 +168,7 @@ export interface WeeklyContextCompositionSummary {
   observedTurnsCount: number;
   missingTimelineTurnsCount: number;
   totalVisibleTokensEst: number | null;
-  skillLoadTokensEstSeparate: number;
+  skillLoadTokensEstSeparate: number | null;
   categories: WeeklyContextCategoryRow[];
 }
 

@@ -1,5 +1,5 @@
 import { formatReportedUsd, previousHktWeekId } from "./analytics";
-import type { SkillTrend, SkillWeekPoint } from "./skill-trends";
+import { isKnownModel, type SkillTrend, type SkillWeekPoint } from "./skill-trends";
 
 export const skillMetrics = ["totalTokens", "freshTokens", "durationMs", "reportedCostUsd"] as const;
 export type SkillMetric = typeof skillMetrics[number];
@@ -42,7 +42,7 @@ export function medianDelta(current: number | null, previous: number | null): st
 }
 
 export function weeklyMedianDelta(weeks: readonly SkillWeekPoint[], metric: SkillMetric, model?: string): string | null {
-  if (model && /^(?:unknown(?: model)?|multiple)$/i.test(model.trim())) return null;
+  if (model !== undefined && (!isKnownModel(model) || model.trim().toLowerCase() === "multiple")) return null;
   const current = weeks.at(-1);
   const previous = weeks.at(-2);
   if (!current || !previous || current.partialWeek || previous.partialWeek ||

@@ -75,6 +75,8 @@ export interface AnalyticsUsageUnitUpsert {
   rawSessionId: string;
   rawWorkspaceId: string | null;
   rawTurnId?: string | null;
+  /** Optional pseudonymous pre-keyed turn reference (32-hex HMAC) from sanitized checkpoint resume. */
+  prekeyedTurnKey?: string | null;
   provider: string;
   model: string;
   timestampMs: number;
@@ -117,7 +119,7 @@ export interface AnalyticsTurnUpsert {
   repeatedSequenceCount: number;
   skillLabel: string | null;
   skillBucket?: TurnSkillBucket;
-  skillLoadTokensEst?: number;
+  skillLoadTokensEst?: number | null;
   dispatchCreateAgentCount?: number;
   dispatchSendPromptCount?: number;
   dispatchListProfilesCount?: number;
@@ -671,6 +673,10 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       opened.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('schema_version', ?)").run(String(ANALYTICS_SCHEMA_VERSION));
       opened.prepare("INSERT OR IGNORE INTO control_state(id, recording_enabled, weekly_enabled) VALUES (1, 0, 0)").run();
 
+      // Immediately clean any persisted plaintext/untrusted checkpoint rows on DB open
+      // (without waiting for the next file scan).
+      cleanupUnsafeCheckpointsSync(opened);
+
       await safeChmod(dbPath, 0o600);
       await safeChmod(`${dbPath}-wal`, 0o600);
       await safeChmod(`${dbPath}-shm`, 0o600);
@@ -824,6 +830,22 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     if (!conn) throw new Error(initError ?? "Analytics storage unavailable.");
     const current = readControlRow(conn);
     const ts = now();
+    const hasOpenPause = Boolean(
+      conn.prepare("SELECT 1 AS hit FROM disabled_intervals WHERE end_ms IS NULL LIMIT 1").get<{ hit: number }>(),
+    );
+    // Stale enable_consent after pause must remain paused until an explicit resume;
+    // never mark recording active while a disabled interval is still open.
+    if (current.consentGrantedAt !== null && (!current.recordingEnabled || hasOpenPause)) {
+      conn
+        .prepare(
+          `UPDATE control_state
+           SET recording_enabled = 0, paused_at = COALESCE(paused_at, ?), weekly_enabled = ?
+           WHERE id = 1`,
+        )
+        .run(ts, weeklyEnabled ? 1 : 0);
+      await writeReadinessIndex(conn);
+      return readControlRow(conn);
+    }
     const consentAt = current.consentGrantedAt ?? ts;
     const nextCutoff = Math.max(current.cutoffAt ?? 0, consentAt);
     conn
@@ -1176,7 +1198,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
           source_kind = CASE WHEN excluded.source_kind = 'paseo' THEN 'paseo' ELSE sessions.source_kind END,
           first_activity_ms = MIN(sessions.first_activity_ms, excluded.first_activity_ms),
           last_activity_ms = MAX(sessions.last_activity_ms, excluded.last_activity_ms),
-          coverage = CASE WHEN excluded.coverage = 'complete' THEN 'complete' ELSE sessions.coverage END,
+          coverage = CASE WHEN sessions.coverage != 'complete' THEN sessions.coverage ELSE excluded.coverage END,
           provisional = MAX(sessions.provisional, excluded.provisional),
           incomplete_reason = COALESCE(excluded.incomplete_reason, sessions.incomplete_reason)`,
       )
@@ -1227,6 +1249,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         turn_key = CASE WHEN excluded.provider = 'codex' THEN excluded.turn_key
                         ELSE COALESCE(excluded.turn_key, usage_units.turn_key) END,
         model = CASE WHEN excluded.model != 'unknown' THEN excluded.model ELSE usage_units.model END,
+        timestamp_ms = excluded.timestamp_ms,
         input_tokens = COALESCE(excluded.input_tokens, usage_units.input_tokens),
         cache_read_tokens = COALESCE(excluded.cache_read_tokens, usage_units.cache_read_tokens),
         cache_write_tokens = COALESCE(excluded.cache_write_tokens, usage_units.cache_write_tokens),
@@ -1236,7 +1259,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         reported_cost_usd = COALESCE(excluded.reported_cost_usd, usage_units.reported_cost_usd),
         provisional = CASE WHEN excluded.source = 'provider_reconcile' THEN excluded.provisional ELSE usage_units.provisional END,
         source = CASE WHEN excluded.source = 'provider_reconcile' THEN 'provider_reconcile' ELSE usage_units.source END,
-        coverage = CASE WHEN excluded.coverage = 'complete' THEN 'complete' ELSE usage_units.coverage END,
+        coverage = CASE WHEN usage_units.coverage != 'complete' THEN usage_units.coverage ELSE excluded.coverage END,
         diagnostic_flags_json = excluded.diagnostic_flags_json`,
     );
 
@@ -1245,7 +1268,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     // A new or corrected exact link can change whether a different week's turn
     // is a full cost sample. Batch revision bumps for those affected turns.
     const linkedTurns = new Set<string>();
-    const priorLink = conn.prepare("SELECT turn_key FROM usage_units WHERE unit_key = ?");
+    const priorLink = conn.prepare("SELECT turn_key, timestamp_ms FROM usage_units WHERE unit_key = ?");
     const linkedEnd = conn.prepare("SELECT timestamp_ms FROM turns WHERE turn_key = ?");
     conn.exec("BEGIN");
     try {
@@ -1258,12 +1281,18 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         if (!isTimestampEligibleSync(conn, u.timestampMs, resolved.exclKey, resolved.isUnmapped)) continue;
         const unitKey = keyedId("unit", u.rawUnitId);
         const standaloneWsKey = keyedId("workspace", `standalone:${u.provider}`);
-        const turnKey = u.rawTurnId ? keyedId("turn", `${u.provider}:${u.rawSessionId}:${u.rawTurnId}`) : null;
-        const priorKey = priorLink.get<{ turn_key: string | null }>(unitKey)?.turn_key;
+        const turnKey = u.rawTurnId
+          ? keyedId("turn", `${u.provider}:${u.rawSessionId}:${u.rawTurnId}`)
+          : u.prekeyedTurnKey && /^[a-f0-9]{32}$/.test(u.prekeyedTurnKey)
+            ? u.prekeyedTurnKey
+            : null;
+        const priorRow = priorLink.get<{ turn_key: string | null; timestamp_ms: number }>(unitKey);
+        const priorKey = priorRow?.turn_key ?? null;
         if (priorKey !== turnKey) {
           if (priorKey) linkedTurns.add(priorKey);
           if (turnKey) linkedTurns.add(turnKey);
         }
+        const nextTs = Math.floor(u.timestampMs);
         const flags = (u.diagnosticFlags ?? []).slice(0, 12).map((f) => sanitizeProviderOrModel(f, "flag"));
         stmt.run(
           unitKey,
@@ -1272,7 +1301,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
           turnKey,
           sanitizeProviderOrModel(u.provider, "unknown"),
           sanitizeProviderOrModel(u.model, "unknown"),
-          Math.floor(u.timestampMs),
+          nextTs,
           nonNegIntOrNull(u.inputTokens),
           nonNegIntOrNull(u.cacheReadTokens),
           nonNegIntOrNull(u.cacheWriteTokens),
@@ -1287,8 +1316,11 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
           standaloneWsKey,
         );
         written += 1;
-        bumpWeekRevisionSync(conn, u.timestampMs);
-        if (u.timestampMs > maxTs) maxTs = Math.floor(u.timestampMs);
+        if (priorRow && priorRow.timestamp_ms !== nextTs) {
+          bumpWeekRevisionSync(conn, priorRow.timestamp_ms);
+        }
+        bumpWeekRevisionSync(conn, nextTs);
+        if (nextTs > maxTs) maxTs = nextTs;
       }
       for (const key of linkedTurns) {
         const linked = linkedEnd.get<{ timestamp_ms: number }>(key);
@@ -1373,7 +1405,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
           ctx_visible_total_tokens_est = COALESCE(excluded.ctx_visible_total_tokens_est, turns.ctx_visible_total_tokens_est),
           workflow_label = COALESCE(excluded.workflow_label, turns.workflow_label),
           workflow_version = COALESCE(excluded.workflow_version, turns.workflow_version),
-          coverage = CASE WHEN excluded.coverage = 'complete' THEN 'complete' ELSE turns.coverage END`,
+          coverage = CASE WHEN turns.coverage != 'complete' THEN turns.coverage ELSE excluded.coverage END`,
       )
       .run(
         turnKey,
@@ -1457,7 +1489,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       ON CONFLICT(obs_key) DO UPDATE SET
         evidence_kind = excluded.evidence_kind,
         version_fingerprint = excluded.version_fingerprint,
-        load_tokens_est = COALESCE(excluded.load_tokens_est, turn_skill_observations.load_tokens_est),
+        load_tokens_est = excluded.load_tokens_est,
         read_count = MAX(turn_skill_observations.read_count, excluded.read_count),
         turn_bucket = excluded.turn_bucket`,
     );
@@ -1567,6 +1599,154 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     return true;
   };
 
+  const CHECKPOINT_TOP_KEYS = new Set([
+    "fileGen",
+    "boundaryDigest",
+    "size",
+    "modified",
+    "offset",
+    "skippingLine",
+    "oversize",
+    "lineSeq",
+    "codex",
+    "antigravity",
+  ]);
+  const CHECKPOINT_CODEX_KEYS = new Set([
+    "model",
+    "parserVersion",
+    "currentTurnId",
+    "currentTurnKey",
+    "awaitingTurnContext",
+    "turnHasGap",
+    "previous",
+    "missingIntervals",
+  ]);
+  const CHECKPOINT_PREV_KEYS = new Set(["input", "cached", "output", "reasoning", "cacheWrite"]);
+  const HEX32_RE = /^[a-f0-9]{32}$/;
+
+  const isTrustedPersistedCheckpointJson = (provider: string, json: string | null): boolean => {
+    if (!json) return true;
+    try {
+      const parsed = JSON.parse(json) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      for (const k of Object.keys(parsed)) {
+        if (!CHECKPOINT_TOP_KEYS.has(k)) return false;
+      }
+      if (parsed.codex !== undefined) {
+        if (!parsed.codex || typeof parsed.codex !== "object" || Array.isArray(parsed.codex)) return false;
+        const c = parsed.codex as Record<string, unknown>;
+        for (const k of Object.keys(c)) {
+          if (!CHECKPOINT_CODEX_KEYS.has(k)) return false;
+        }
+        // Never allow persisted plaintext currentTurnId or outdated Codex parserVersion.
+        if (c.currentTurnId !== null && c.currentTurnId !== undefined) return false;
+        if (c.currentTurnKey !== null && c.currentTurnKey !== undefined) {
+          if (typeof c.currentTurnKey !== "string" || !HEX32_RE.test(c.currentTurnKey)) return false;
+        }
+        if (provider === "codex" && c.parserVersion !== PROFILE_USAGE_PARSER_VERSION) return false;
+        if (c.previous !== undefined) {
+          if (!c.previous || typeof c.previous !== "object" || Array.isArray(c.previous)) return false;
+          for (const k of Object.keys(c.previous as Record<string, unknown>)) {
+            if (!CHECKPOINT_PREV_KEYS.has(k)) return false;
+          }
+        }
+      } else if (provider === "codex") {
+        return false;
+      }
+      if (parsed.antigravity !== undefined) {
+        if (!parsed.antigravity || typeof parsed.antigravity !== "object" || Array.isArray(parsed.antigravity)) return false;
+        for (const k of Object.keys(parsed.antigravity as Record<string, unknown>)) {
+          if (k !== "lastModel") return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const cleanupUnsafeCheckpointsSync = (conn: SqliteDatabase): void => {
+    const rows = conn
+      .prepare("SELECT source_key, provider, resume_state_json FROM reconcile_checkpoints WHERE resume_state_json IS NOT NULL")
+      .all<{ source_key: string; provider: string; resume_state_json: string }>();
+    const del = conn.prepare("DELETE FROM reconcile_checkpoints WHERE source_key = ?");
+    for (const r of rows) {
+      if (!isTrustedPersistedCheckpointJson(r.provider, r.resume_state_json)) {
+        del.run(r.source_key);
+      }
+    }
+  };
+
+  const sanitizeCheckpointResumeStateJson = (
+    provider: string,
+    rawSessionId: string | null | undefined,
+    resumeStateJson: string | null,
+  ): string | null => {
+    if (!resumeStateJson) return null;
+    try {
+      const parsed = JSON.parse(resumeStateJson) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const out: Record<string, unknown> = {
+        fileGen: typeof parsed.fileGen === "string" ? parsed.fileGen.slice(0, 80) : "",
+        boundaryDigest: typeof parsed.boundaryDigest === "string" && /^[a-f0-9]{0,64}$/i.test(parsed.boundaryDigest) ? parsed.boundaryDigest : "",
+        size: typeof parsed.size === "number" && Number.isFinite(parsed.size) ? Math.max(0, Math.floor(parsed.size)) : 0,
+        modified: typeof parsed.modified === "number" && Number.isFinite(parsed.modified) ? Math.max(0, Math.floor(parsed.modified)) : 0,
+        offset: typeof parsed.offset === "number" && Number.isFinite(parsed.offset) ? Math.max(0, Math.floor(parsed.offset)) : 0,
+        skippingLine: Boolean(parsed.skippingLine),
+        oversize: typeof parsed.oversize === "number" && Number.isFinite(parsed.oversize) ? Math.max(0, Math.floor(parsed.oversize)) : 0,
+        lineSeq: typeof parsed.lineSeq === "number" && Number.isFinite(parsed.lineSeq) ? Math.max(0, Math.floor(parsed.lineSeq)) : 0,
+      };
+      if (parsed.codex && typeof parsed.codex === "object" && !Array.isArray(parsed.codex)) {
+        const c = parsed.codex as Record<string, unknown>;
+        const parserVersion = typeof c.parserVersion === "string" ? c.parserVersion.slice(0, 40) : undefined;
+        let currentTurnKey: string | null = null;
+        if (
+          typeof c.currentTurnId === "string" &&
+          c.currentTurnId.length > 0 &&
+          rawSessionId &&
+          parserVersion === PROFILE_USAGE_PARSER_VERSION
+        ) {
+          currentTurnKey = keyedId("turn", `${provider}:${rawSessionId}:${c.currentTurnId}`);
+        } else if (typeof c.currentTurnKey === "string" && HEX32_RE.test(c.currentTurnKey)) {
+          currentTurnKey = c.currentTurnKey;
+        }
+        let previous: Record<string, number | null> | undefined;
+        if (c.previous && typeof c.previous === "object" && !Array.isArray(c.previous)) {
+          const p = c.previous as Record<string, unknown>;
+          previous = {
+            input: nonNegIntOrNull(typeof p.input === "number" ? p.input : null),
+            cached: nonNegIntOrNull(typeof p.cached === "number" ? p.cached : null),
+            output: nonNegIntOrNull(typeof p.output === "number" ? p.output : null),
+            reasoning: nonNegIntOrNull(typeof p.reasoning === "number" ? p.reasoning : null),
+            cacheWrite: nonNegIntOrNull(typeof p.cacheWrite === "number" ? p.cacheWrite : null),
+          };
+        }
+        out.codex = {
+          model: sanitizeProviderOrModel(typeof c.model === "string" ? c.model : null, "unknown"),
+          ...(parserVersion ? { parserVersion } : {}),
+          currentTurnId: null,
+          ...(currentTurnKey ? { currentTurnKey } : {}),
+          awaitingTurnContext: Boolean(c.awaitingTurnContext),
+          ...(c.turnHasGap ? { turnHasGap: true } : {}),
+          ...(previous ? { previous } : {}),
+          missingIntervals:
+            typeof c.missingIntervals === "number" && Number.isFinite(c.missingIntervals)
+              ? Math.max(0, Math.floor(c.missingIntervals))
+              : 0,
+        };
+      }
+      if (parsed.antigravity && typeof parsed.antigravity === "object" && !Array.isArray(parsed.antigravity)) {
+        const a = parsed.antigravity as Record<string, unknown>;
+        out.antigravity = {
+          lastModel: sanitizeProviderOrModel(typeof a.lastModel === "string" ? a.lastModel : null, "unknown"),
+        };
+      }
+      return JSON.stringify(out);
+    } catch {
+      return null;
+    }
+  };
+
   const getCheckpoint = async (provider: string, rawSourceId: string): Promise<ReconcileCheckpoint | null> => {
     const conn = await ensureOpen(false);
     if (!conn) return null;
@@ -1587,14 +1767,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         status: string;
       }>(sourceKey);
     if (!row) return null;
-    // Old Codex checkpoints could carry an unrelated turn ID. Reparse even an unchanged
-    // file on its next bounded reconciliation pass, using the usual retention/consent gates.
-    if (provider === "codex") {
-      try {
-        if (JSON.parse(row.resume_state_json ?? "null")?.codex?.parserVersion !== PROFILE_USAGE_PARSER_VERSION) return null;
-      } catch {
-        return null;
-      }
+    // Reject any untrusted/plaintext or legacy-version checkpoint and force clean reparse.
+    if (!isTrustedPersistedCheckpointJson(provider, row.resume_state_json)) {
+      return null;
     }
     return {
       sourceKey: row.source_key,
@@ -1611,12 +1786,20 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
   const saveCheckpoint = async (
     provider: string,
     rawSourceId: string,
-    data: { fileSize: number; fileMtimeMs: number; byteOffset: number; resumeStateJson: string | null; status: string },
+    data: {
+      fileSize: number;
+      fileMtimeMs: number;
+      byteOffset: number;
+      resumeStateJson: string | null;
+      status: string;
+      rawSessionId?: string | null;
+    },
   ): Promise<void> => {
     const conn = await ensureOpen(false);
     if (!conn) return;
     const sourceKey = keyedId("source", `${provider}:${rawSourceId}`);
     const ts = now();
+    const safeResumeJson = sanitizeCheckpointResumeStateJson(provider, data.rawSessionId, data.resumeStateJson);
     conn
       .prepare(
         `INSERT OR REPLACE INTO reconcile_checkpoints(
@@ -1629,7 +1812,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         Math.max(0, Math.floor(data.fileSize)),
         Math.max(0, Math.floor(data.fileMtimeMs)),
         Math.max(0, Math.floor(data.byteOffset)),
-        data.resumeStateJson,
+        safeResumeJson,
         ts,
         sanitizeProviderOrModel(data.status, "ok"),
       );
@@ -2105,10 +2288,151 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         .sort((a, b) => (b.inputTokens ?? -1) - (a.inputTokens ?? -1) || a.label.localeCompare(b.label));
     };
 
-    const byProviderModel = groupBy(
-      (s) => `${s.provider}/${s.model}`,
-      (s) => `${s.provider}/${s.model}`,
-    );
+    // Group byProviderModel directly from native usage_units and turns (never from sessions.model)
+    // so multi-model sessions are split accurately and historical weeks stay immune to future switches.
+    const pmMap = new Map<
+      string,
+      {
+        provider: string;
+        model: string;
+        sessions: Set<string>;
+        turnCount: number;
+        inputTokens: number | null;
+        cacheReadTokens: number | null;
+        nonReadInputTokens: number | null;
+        outputTokens: number | null;
+        reportedCostUsd: number | null;
+        wasteTokensEst: number;
+        unitCount: number;
+        provisionalUnits: number;
+      }
+    >();
+    const ensurePm = (provider: string, model: string) => {
+      const key = `${provider}/${model}`;
+      let entry = pmMap.get(key);
+      if (!entry) {
+        entry = {
+          provider,
+          model,
+          sessions: new Set<string>(),
+          turnCount: 0,
+          inputTokens: null,
+          cacheReadTokens: null,
+          nonReadInputTokens: null,
+          outputTokens: null,
+          reportedCostUsd: null,
+          wasteTokensEst: 0,
+          unitCount: 0,
+          provisionalUnits: 0,
+        };
+        pmMap.set(key, entry);
+      }
+      return entry;
+    };
+
+    const pmUnitRows = conn
+      .prepare(
+        `SELECT provider, model,
+                COUNT(*) AS unit_count,
+                SUM(CASE WHEN provisional = 1 THEN 1 ELSE 0 END) AS prov_units,
+                SUM(input_tokens) AS inp,
+                SUM(cache_read_tokens) AS cr,
+                SUM(non_read_input_tokens) AS nr,
+                SUM(output_tokens) AS outp,
+                SUM(reported_cost_usd) AS cost
+         FROM usage_units
+         WHERE timestamp_ms >= ? AND timestamp_ms < ?
+           AND source != 'live_hook'
+           AND workspace_key NOT IN (SELECT workspace_key FROM excluded_workspaces WHERE reincluded_at IS NULL)
+         GROUP BY provider, model`,
+      )
+      .all<{
+        provider: string;
+        model: string;
+        unit_count: number;
+        prov_units: number | null;
+        inp: number | null;
+        cr: number | null;
+        nr: number | null;
+        outp: number | null;
+        cost: number | null;
+      }>(startMs, endMs);
+    for (const r of pmUnitRows) {
+      const e = ensurePm(r.provider, r.model);
+      e.unitCount = r.unit_count;
+      e.provisionalUnits = r.prov_units ?? 0;
+      e.inputTokens = r.inp ?? null;
+      e.cacheReadTokens = r.cr ?? null;
+      e.nonReadInputTokens = r.nr ?? null;
+      e.outputTokens = r.outp ?? null;
+      e.reportedCostUsd = r.cost ?? null;
+    }
+
+    const pmTurnRows = conn
+      .prepare(
+        `SELECT provider, model,
+                COUNT(*) AS turn_count,
+                SUM(waste_tokens_est) AS waste_sum
+         FROM turns
+         WHERE timestamp_ms >= ? AND timestamp_ms < ?
+           AND workspace_key NOT IN (SELECT workspace_key FROM excluded_workspaces WHERE reincluded_at IS NULL)
+         GROUP BY provider, model`,
+      )
+      .all<{ provider: string; model: string; turn_count: number; waste_sum: number | null }>(startMs, endMs);
+    for (const r of pmTurnRows) {
+      const e = ensurePm(r.provider, r.model);
+      e.turnCount = r.turn_count;
+      e.wasteTokensEst = r.waste_sum ?? 0;
+    }
+
+    const pmSessionRows = conn
+      .prepare(
+        `SELECT DISTINCT provider, model, session_key FROM (
+           SELECT provider, model, session_key FROM usage_units
+           WHERE timestamp_ms >= ? AND timestamp_ms < ?
+             AND source != 'live_hook'
+             AND workspace_key NOT IN (SELECT workspace_key FROM excluded_workspaces WHERE reincluded_at IS NULL)
+           UNION
+           SELECT provider, model, session_key FROM turns
+           WHERE timestamp_ms >= ? AND timestamp_ms < ?
+             AND workspace_key NOT IN (SELECT workspace_key FROM excluded_workspaces WHERE reincluded_at IS NULL)
+         )`,
+      )
+      .all<{ provider: string; model: string; session_key: string }>(startMs, endMs, startMs, endMs);
+    for (const r of pmSessionRows) {
+      ensurePm(r.provider, r.model).sessions.add(r.session_key);
+    }
+
+    const sessionProvisionalByKey = new Map(sessions.map((s) => [s.sessionKey, s.provisional]));
+    const byProviderModel: WeeklyGroupRow[] = [...pmMap.entries()]
+      .map(([key, e]) => {
+        let provisionalSharePct = 0;
+        if (e.unitCount > 0) {
+          provisionalSharePct = (e.provisionalUnits / e.unitCount) * 100;
+        } else if (e.sessions.size > 0) {
+          let provSessions = 0;
+          for (const sk of e.sessions) {
+            if (sessionProvisionalByKey.get(sk)) provSessions += 1;
+          }
+          provisionalSharePct = (provSessions / e.sessions.size) * 100;
+        }
+        return {
+          key,
+          label: key,
+          provider: e.provider,
+          model: e.model,
+          sessionCount: e.sessions.size,
+          turnCount: e.turnCount,
+          inputTokens: e.inputTokens,
+          cacheReadTokens: e.cacheReadTokens,
+          nonReadInputTokens: e.nonReadInputTokens,
+          outputTokens: e.outputTokens,
+          reportedCostUsd: e.reportedCostUsd,
+          wasteTokensEst: e.wasteTokensEst,
+          provisionalSharePct,
+        };
+      })
+      .sort((a, b) => (b.inputTokens ?? -1) - (a.inputTokens ?? -1) || a.label.localeCompare(b.label));
     const byWorkspace = groupBy(
       (s) => s.workspaceKey,
       (s) => s.workspaceKey,
@@ -2201,15 +2525,18 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     let queueOverflowCount = 0;
     let unmappedSkippedCount = 0;
     let oversizeFilesCount = 0;
+    let nativeUsageGapCount = 0;
     for (const g of gapRows) {
       if (g.kind === "queue_overflow") queueOverflowCount += g.total;
       else if (g.kind === "unmapped_exclusion_skip") unmappedSkippedCount += g.total;
       else if (g.kind === "oversize_native_file") oversizeFilesCount += g.total;
+      else if (g.kind === "native_usage_gap") nativeUsageGapCount += g.total;
     }
 
     const ctrl = readControlRow(conn);
+    const activatedMidWeek = Boolean(ctrl.consentGrantedAt && ctrl.consentGrantedAt > startMs && ctrl.consentGrantedAt < endMs);
     const cutoffNotes: string[] = [];
-    if (ctrl.consentGrantedAt && ctrl.consentGrantedAt > startMs && ctrl.consentGrantedAt < endMs) {
+    if (activatedMidWeek && ctrl.consentGrantedAt) {
       cutoffNotes.push(`Recording activated mid-week at ${new Date(ctrl.consentGrantedAt).toISOString()}; pre-consent activity excluded.`);
     }
     if (excludedWsCount > 0) {
@@ -2223,6 +2550,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     }
     if (oversizeFilesCount > 0) {
       cutoffNotes.push(`${oversizeFilesCount} oversized native log file(s) skipped to stay within bounded read cap (coverage partial).`);
+    }
+    if (nativeUsageGapCount > 0) {
+      cutoffNotes.push(`${nativeUsageGapCount} native usage counter gap(s) observed (coverage partial).`);
     }
 
     // Per-turn aligned native usage map (only units with explicit non-null turn_key)
@@ -2429,7 +2759,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         singleTurns: number;
         sharedTurns: number;
         fps: Set<string>;
-        loadTokens: number;
+        loadTokens: number | null;
         alignedInputs: number[];
         alignedNonReads: number[];
         alignedOutputs: number[];
@@ -2473,7 +2803,11 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       }
 
       if (obs.version_fingerprint) acc.fps.add(obs.version_fingerprint);
-      if (typeof obs.load_tokens_est === "number") acc.loadTokens += obs.load_tokens_est;
+      if (obs.load_tokens_est === null && (obs.read_count > 0 || obs.evidence_kind === "skill_md_read")) {
+        acc.loadTokens = null;
+      } else if (acc.loadTokens !== null && obs.load_tokens_est !== null) {
+        acc.loadTokens += obs.load_tokens_est;
+      }
 
       if (obs.evidence_kind !== "listed_or_mentioned") {
         const turn = turnByKey.get(obs.turn_key);
@@ -2592,7 +2926,12 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       disabledMinutesInWeek: Math.round(disabledMs / 60_000),
       excludedWorkspaceCount: excludedWsCount,
       incompleteSessionCount,
-      hasCoverageGaps: queueOverflowCount > 0 || unmappedSkippedCount > 0 || oversizeFilesCount > 0,
+      hasCoverageGaps:
+        queueOverflowCount > 0 ||
+        unmappedSkippedCount > 0 ||
+        oversizeFilesCount > 0 ||
+        nativeUsageGapCount > 0 ||
+        activatedMidWeek,
       unsupportedProviders: [],
       cutoffNotes,
     };
@@ -2615,7 +2954,8 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       observedTurnsCount: observedCtxTurns,
       missingTimelineTurnsCount: missingCtxTurns,
       totalVisibleTokensEst: observedCtxTurns > 0 ? ctxTotalSum : null,
-      skillLoadTokensEstSeparate: skillLoadSeparateSum,
+      // Older stores require an integer on turns. The nullable observations preserve missing reads.
+      skillLoadTokensEstSeparate: skills.some(s => s.estimatedLoadTokens === null) ? null : skillLoadSeparateSum,
       categories: contextCategories,
     };
 
@@ -2798,9 +3138,16 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     return { prunedDetailRows, prunedReports };
   };
 
-  const deleteAllData = async (): Promise<{ deletedRows: number; deletedReports: number; rotatedKey: boolean }> => {
+  const deleteAllData = async (): Promise<{
+    ok: boolean;
+    deletedRows: number;
+    deletedReports: number;
+    rotatedKey: boolean;
+    error: string | null;
+  }> => {
     let deletedRows = 0;
     let deletedReports = 0;
+    const errors: string[] = [];
     const conn = await ensureOpen(false);
     if (conn) {
       const deleteTs = now();
@@ -2841,32 +3188,62 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     }
 
     // Delete ONLY owned YYYY-Www.md weekly reports and latest.json; never touch other .md files.
+    let reportsReadable = true;
     try {
       await assertNotSymlink(reportsDir);
       const entries = await readdir(reportsDir);
       for (const entry of entries) {
         if (isOwnedWeeklyReportFileName(entry) || entry === "latest.json") {
           const full = join(reportsDir, entry);
-          await rm(full, { force: true }).catch(() => {});
-          if (isOwnedWeeklyReportFileName(entry)) deletedReports += 1;
+          try {
+            await rm(full, { force: true });
+            if (isOwnedWeeklyReportFileName(entry)) deletedReports += 1;
+          } catch (err) {
+            errors.push(
+              isOwnedWeeklyReportFileName(entry)
+                ? `Failed to remove owned weekly report (${sanitizeErrorText(err)}).`
+                : `Failed to remove weekly readiness index (${sanitizeErrorText(err)}).`,
+            );
+          }
         }
       }
-    } catch {
-      // Directory may not exist yet.
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        reportsReadable = false;
+        errors.push(`Failed to scan weekly reports directory (${sanitizeErrorText(err)}).`);
+      }
     }
 
     let rotatedKey = false;
     try {
       await ensureKey(true);
       rotatedKey = true;
-    } catch {
+    } catch (err) {
       rotatedKey = false;
+      errors.push(`Failed to rotate analytics key (${sanitizeErrorText(err)}).`);
     }
 
-    if (conn) {
-      await writeReadinessIndex(conn).catch(() => {});
+    if (conn && reportsReadable) {
+      try {
+        await writeReadinessIndex(conn);
+      } catch (err) {
+        errors.push(`Failed to update weekly readiness index (${sanitizeErrorText(err)}).`);
+      }
     }
-    return { deletedRows, deletedReports, rotatedKey };
+
+    const error = errors.length > 0 ? errors.join(" ") : null;
+    if (error) {
+      await recordError(error);
+    } else {
+      initError = null;
+    }
+    return {
+      ok: errors.length === 0 && rotatedKey,
+      deletedRows,
+      deletedReports,
+      rotatedKey,
+      error,
+    };
   };
 
   const getStatus = async (rawWorkspaceId?: string | null): Promise<AnalyticsStatus> => {

@@ -596,6 +596,23 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
           if (workspaceId && (await store.isWorkspaceExcluded(workspaceId)).excluded) {
             return;
           }
+          const newMissing = usage.newMissingIntervals ?? 0;
+          const unitIsPartial = (u: (typeof usage.units)[number]) =>
+            usage.truncated ||
+            u.input === null ||
+            u.output === null ||
+            u.diagnosticFlags.some(
+              (f) =>
+                f === "missing_interval_in_turn" ||
+                f === "gap_after_reset" ||
+                f === "resumed_session_prior_history_excluded" ||
+                f === "inconsistent_cache_exceeds_input" ||
+                f.startsWith("non_monotone_") ||
+                f.startsWith("missing_baseline_"),
+            );
+          if (newMissing > 0) {
+            await store.recordCoverageGap("native_usage_gap", newMissing, finishedAt);
+          }
           if (usage.units.length > 0) {
             nativeUnitsWritten = await store.upsertUsageUnits(
               usage.units.map((u) => ({
@@ -604,6 +621,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
                 rawWorkspaceId: workspaceId,
                 // Never associate untagged or inferred historical units to the latest hook turnId.
                 rawTurnId: u.turnId && !u.turnInferred ? u.turnId : null,
+                prekeyedTurnKey: !u.turnId && u.turnKey && !u.turnInferred ? u.turnKey : null,
                 provider: u.provider,
                 model: u.model || model,
                 timestampMs: u.timestamp,
@@ -616,14 +634,14 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
                 reportedCostUsd: u.totalCostUsd,
                 provisional: u.provisional,
                 source: "provider_reconcile" as const,
-                coverage: usage.truncated ? ("partial" as const) : ("complete" as const),
+                coverage: unitIsPartial(u) ? ("partial" as const) : ("complete" as const),
                 diagnosticFlags: u.diagnosticFlags,
               })),
             );
-            if (usage.truncated) {
-              coverage = "partial";
-              incompleteReason = "native_log_truncated";
-            }
+          }
+          if (usage.truncated || newMissing > 0) {
+            coverage = "partial";
+            incompleteReason = usage.truncated ? "native_log_truncated" : "native_usage_gap";
           }
         } catch {
           // Native log may not be flushed yet; reconciliation will pick it up cleanly.
@@ -775,7 +793,11 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
       const weekly = typeof input.weeklyEnabled === "boolean" ? input.weeklyEnabled : true;
       await store.grantConsent(weekly);
       const status = await store.getStatus(rawWsForStatus);
-      return { ok: true, action: input.action, message: "Automatic recording enabled.", status };
+      const message =
+        status.recordingState === "paused"
+          ? "Recording remains paused; use Resume to restart recording."
+          : "Automatic recording enabled.";
+      return { ok: true, action: input.action, message, status };
     }
 
     if (input.action === "pause") {
@@ -834,6 +856,17 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
       reconcileCursorState.clear();
       const deleted = await store.deleteAllData();
       const status = await store.getStatus(rawWsForStatus);
+      if (!deleted.ok) {
+        return {
+          ok: false,
+          action: input.action,
+          message: deleted.error ?? "Analytics data deletion encountered storage errors; retry after resolving.",
+          deletedRows: deleted.deletedRows,
+          deletedReports: deleted.deletedReports,
+          rotatedKey: deleted.rotatedKey,
+          status,
+        };
+      }
       return {
         ok: true,
         action: input.action,

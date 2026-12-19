@@ -104,6 +104,8 @@ export interface ProfileUsageUnit {
   model: string;
   timestamp: number;
   turnId: string | null;
+  /** Optional pseudonymous pre-keyed turn reference carried across sanitized checkpoints (never raw ID). */
+  turnKey?: string | null;
   turnInferred: boolean;
   /** Total input I = N + C. */
   input: number | null;
@@ -146,7 +148,9 @@ export interface ProfileUsageResumeState {
     model: string;
     parserVersion?: string;
     currentTurnId: string | null;
+    currentTurnKey?: string | null;
     awaitingTurnContext?: boolean;
+    turnHasGap?: boolean;
     previous?: {
       input: number | null;
       cached: number | null;
@@ -198,6 +202,8 @@ export interface ProfileUsage {
   nextByteOffset: number | null;
   bytesRead: number;
   truncated: boolean;
+  /** Missing intervals newly observed in this read pass (excludes prior-pass historical gaps). */
+  newMissingIntervals?: number;
   /** Opaque state to resume bounded reads from nextByteOffset without losing cumulative baselines. */
   resumeState?: ProfileUsageResumeState;
 }

@@ -80,11 +80,9 @@ const FINGERPRINT_12HEX_RE = /^[0-9a-f]{12}$/i;
 const finiteNonNeg = (v: number | null | undefined): number | null =>
   typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
 
-const finitePos = (v: number | null | undefined): number | null =>
-  typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
-
-const isKnownModel = (m: string | null | undefined): m is string =>
-  typeof m === "string" && m.trim().length > 0 && m.trim().toLowerCase() !== "unknown";
+// Model sanitization in older databases removed spaces from "Unknown model".
+export const isKnownModel = (m: string | null | undefined): m is string =>
+  typeof m === "string" && m.trim().length > 0 && !/^unknown(?:[\s_-]*model)?$/i.test(m.trim());
 
 const isIncompleteCoverage = (cov: string | null | undefined): boolean =>
   cov === "partial" || cov === "estimated" || cov === "unavailable";
@@ -213,7 +211,7 @@ export function computeSkillPerformance(weekInputs: readonly SkillTrendWeekInput
               : "unknown";
 
       const turnProvisional = assigned.some((a) => a.unit.provisional);
-      const duration = finitePos(turn.latencyMs);
+      const duration = finiteNonNeg(turn.latencyMs);
       const spansWeeks = turn.hasForeignUsage || (
         typeof week.startMs === "number" &&
         duration !== null &&

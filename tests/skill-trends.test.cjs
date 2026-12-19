@@ -608,7 +608,7 @@ test("SQLite store.querySkillPerformance marks pre-consent weeks partialWeek and
   assert.equal(perf.trends[0].weeks[5].partialWeek, true);
 });
 
-async function withWeekBoundary(t) {
+async function withWeekBoundary(t, { model = "demo", latencyMs = null } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "trend-boundary-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const end = Date.parse("2026-12-14T00:00:03+08:00");
@@ -618,17 +618,17 @@ async function withWeekBoundary(t) {
   await store.grantConsent(true);
   clock = end + 9 * 86400000;
   const ids = { provider: "codex", rawSessionId: "session", rawWorkspaceId: "workspace",
-    model: "demo", coverage: "complete", rawTurnKey: "codex:session:t" };
-  await store.upsertTurn({ ...ids, timestampMs: end, latencyMs: null, source: "live_hook", outcome: "completed",
+    model, coverage: "complete", rawTurnKey: "codex:session:t" };
+  await store.upsertTurn({ ...ids, timestampMs: end, latencyMs, source: "live_hook", outcome: "completed",
     agentRole: "parent", skillLabel: "review", skillBucket: "single_skill", skillLoadTokensEst: 10, compactionCount: 0,
     toolCallsCount: 1, toolErrorsCount: 0, toolArgTokensEst: 1, toolResultTokensEst: 10, duplicateReadCount: 0,
     pollingCount: 0, retryCount: 0, wasteTokensEst: 0, repeatedSequenceCount: 0 });
   const unit = (offset, tokens) => store.upsertUsageUnits([{ ...ids, rawUnitId: String(offset), rawTurnId: "t",
     timestampMs: end + offset, inputTokens: tokens, nonReadInputTokens: tokens, outputTokens: 0, cacheReadTokens: 0,
     reportedCostUsd: 0.01, provisional: false, source: "provider_reconcile" }]);
-  const observe = (versionFingerprint, readCount) => store.upsertTurnSkillObservations([{ ...ids,
+  const observe = (versionFingerprint, readCount, loadTokensEst = 10) => store.upsertTurnSkillObservations([{ ...ids,
     rawObsId: "obs", timestampMs: end, skillSlug: "review", evidenceKind: "skill_md_read", versionFingerprint,
-    readCount, loadTokensEst: 10, turnBucket: "single_skill" }]);
+    readCount, loadTokensEst, turnBucket: "single_skill" }]);
   await unit(-1000, 100);
   return { store, unit, observe, current: async () => (await store.querySkillTrends("2026-W51"))[0] };
 }
@@ -663,4 +663,34 @@ test("late exact units after a closed week invalidate its trend and saved report
   const after = await store.getWeekDataWatermark("2026-W51");
   assert.notEqual(after.fingerprint, before.fingerprint);
   assert.equal((await current()).weeks.at(-1).totalTokens.n, 0);
+});
+
+test("SQLite-normalized Unknown model prevents spurious cross-week changes", async t => {
+  const { weeklyMedianDelta } = require("../.test-build/shared/skill-comparison.js");
+  const { current } = await withWeekBoundary(t, { model: "Unknown model" });
+  const series = await current();
+  const latest = series.weeks.at(-1);
+  const prior = { ...latest, weekId: "2026-W50", totalTokens: computeDistribution([200]) };
+  assert.equal(weeklyMedianDelta([prior, latest], "totalTokens", series.model), null);
+  assert.equal(weeklyMedianDelta([prior, latest], "totalTokens", "Unknownmodel"), null);
+  assert.equal(series.model, "unknown");
+});
+
+test("zero elapsed time remains a measured sample for an exact turn", async t => {
+  const { current } = await withWeekBoundary(t, { latencyMs: 0 });
+  const latest = (await current()).weeks.at(-1);
+  assert.deepEqual(latest.durationMs, { n: 1, mean: 0, p50: 0, p90: 0 });
+  assert.equal(latest.totalTokens.mean, 100);
+});
+
+test("missing SKILL.md output remains N/A for both skill and context after replay", async t => {
+  const { buildWeeklyReport } = require("../.test-build/shared/analytics-report.js");
+  const { observe, store } = await withWeekBoundary(t);
+  await observe("aaaaaaaaaaaa", 1, 0);
+  assert.equal((await store.queryWeekData("2026-W51")).skills[0].estimatedLoadTokens, 0);
+  await observe(null, 2, null);
+  const data = await store.queryWeekData("2026-W51");
+  assert.equal(data.skills[0].estimatedLoadTokens, null);
+  assert.equal(data.contextComposition.skillLoadTokensEstSeparate, null);
+  assert.match(buildWeeklyReport(data).markdown, /separate overlapping .SKILL.md. load est.=N\/A tokens/);
 });

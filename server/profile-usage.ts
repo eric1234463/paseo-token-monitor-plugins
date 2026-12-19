@@ -159,10 +159,13 @@ export function createCodexUsageParser(
   let model = initial?.model ?? "Unknown model";
   const trustedBoundary = initial?.parserVersion === PROFILE_USAGE_PARSER_VERSION;
   let currentTurnId: string | null = trustedBoundary ? initial.currentTurnId : null;
+  let currentTurnKey: string | null = trustedBoundary && !currentTurnId ? (initial.currentTurnKey ?? null) : null;
   let awaitingTurnContext = trustedBoundary && Boolean(initial.awaitingTurnContext);
+  let turnHasGap = trustedBoundary && Boolean(initial.turnHasGap);
   let previous: CodexCounterState | undefined = initial?.previous ? { ...initial.previous } : undefined;
   let lineSeq = initialLineSeq;
-  let missingIntervals = initial?.missingIntervals ?? 0;
+  const initialMissingIntervals = initial?.missingIntervals ?? 0;
+  let missingIntervals = initialMissingIntervals;
   const warnings: ProfileWarning[] = [];
 
   const parseLine = (value: unknown): ProfileUsageUnit | null => {
@@ -171,18 +174,31 @@ export function createCodexUsageParser(
     const payload = obj(row.payload);
     if (row.type === "event_msg" && payload.type === "task_started") {
       currentTurnId = asStr(payload.turn_id);
+      currentTurnKey = null;
       awaitingTurnContext = true;
+      turnHasGap = false;
       return null;
     }
     if (row.type === "event_msg" && (payload.type === "task_complete" || payload.type === "turn_aborted")) {
       currentTurnId = null;
+      currentTurnKey = null;
       awaitingTurnContext = false;
+      turnHasGap = false;
       return null;
     }
     if (row.type === "turn_context") {
       if (asStr(payload.model)) model = modelOf(payload.model);
-      // Only the first context after an explicit start may inherit its ID.
-      currentTurnId = asStr(payload.turn_id) ?? (awaitingTurnContext ? currentTurnId : null);
+      // Only the first context after an explicit start may inherit its ID/key.
+      const explicitTurnId = asStr(payload.turn_id);
+      if (explicitTurnId) {
+        if (explicitTurnId !== currentTurnId) turnHasGap = false;
+        currentTurnId = explicitTurnId;
+        currentTurnKey = null;
+      } else if (!awaitingTurnContext) {
+        currentTurnId = null;
+        currentTurnKey = null;
+        turnHasGap = false;
+      }
       awaitingTurnContext = false;
       return null;
     }
@@ -230,6 +246,7 @@ export function createCodexUsageParser(
       const hasLast = Object.keys(last).length > 0;
       if (!hasLast) {
         missingIntervals += 1;
+        turnHasGap = true;
         warnings.push({
           code: isReset ? "codex_reset_missing_last_usage" : "codex_start_missing_last_usage",
           severity: "warning",
@@ -253,6 +270,7 @@ export function createCodexUsageParser(
         (current.output !== null && dOutput !== null && current.output > dOutput);
       if (impliesPrior) {
         missingIntervals += 1;
+        turnHasGap = true;
         flags.push(isReset ? "gap_after_reset" : "resumed_session_prior_history_excluded");
         warnings.push({
           code: isReset ? "codex_gap_after_reset" : "codex_resumed_session_gap",
@@ -298,6 +316,18 @@ export function createCodexUsageParser(
       nonReadInput = minus(dInput, validCached);
     }
 
+    if (
+      turnHasGap &&
+      !flags.includes("gap_after_reset") &&
+      !flags.includes("resumed_session_prior_history_excluded")
+    ) {
+      flags.push("missing_interval_in_turn");
+    }
+
+    const explicitTurnId = asStr(payload.turn_id);
+    const resolvedTurnId = explicitTurnId ?? currentTurnId;
+    const resolvedTurnKey = resolvedTurnId ? null : currentTurnKey;
+
     return {
       id: `codex:${sessionId}:${fileGen}:${lineSeq}`,
       provider: "codex",
@@ -305,7 +335,8 @@ export function createCodexUsageParser(
       model,
       timestamp: parseTs(row.timestamp),
       // A delayed count with its own ID must not retag later counts.
-      turnId: asStr(payload.turn_id) ?? currentTurnId,
+      turnId: resolvedTurnId,
+      ...(resolvedTurnKey ? { turnKey: resolvedTurnKey } : {}),
       turnInferred: false,
       input: dInput,
       cacheRead: validCached,
@@ -322,12 +353,15 @@ export function createCodexUsageParser(
   return {
     parseLine,
     getMissingIntervals: () => missingIntervals,
+    getNewMissingIntervals: () => Math.max(0, missingIntervals - initialMissingIntervals),
     getWarnings: () => warnings,
     getState: (): NonNullable<ProfileUsageResumeState["codex"]> => ({
       model,
       parserVersion: PROFILE_USAGE_PARSER_VERSION,
       currentTurnId,
+      ...(currentTurnKey ? { currentTurnKey } : {}),
       awaitingTurnContext,
+      ...(turnHasGap ? { turnHasGap: true } : {}),
       previous: previous ? { ...previous } : undefined,
       missingIntervals,
     }),
@@ -1211,14 +1245,17 @@ export async function readProfileUsage(
     antigravity: antigravity ? antigravity.getState() : undefined,
   };
 
-  return aggregateProfileUnits(provider, sessionId, units, {
-    asOf,
-    missingIntervals: (codex ? codex.getMissingIntervals() : 0) + skipped,
-    warnings,
-    turnIntervals: options.turnIntervals,
-    nextByteOffset,
-    bytesRead,
-    truncated,
-    resumeState: nextResumeState,
-  });
+  return {
+    ...aggregateProfileUnits(provider, sessionId, units, {
+      asOf,
+      missingIntervals: (codex ? codex.getMissingIntervals() : 0) + skipped,
+      warnings,
+      turnIntervals: options.turnIntervals,
+      nextByteOffset,
+      bytesRead,
+      truncated,
+      resumeState: nextResumeState,
+    }),
+    newMissingIntervals: (codex ? codex.getNewMissingIntervals() : 0) + Number(oversize),
+  };
 }

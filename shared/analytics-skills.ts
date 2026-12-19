@@ -33,7 +33,7 @@ export interface TurnSkillExtractionResult {
   observations: TurnSkillObservation[];
   bucket: TurnSkillBucket;
   primarySkill: string | null;
-  totalSkillLoadTokensEst: number;
+  totalSkillLoadTokensEst: number | null;
   dispatch: TurnDispatchCounts;
   workflowSteps: string[];
 }
@@ -273,10 +273,11 @@ export function extractTurnSkillEvidence(
         existing.versionFingerprint = opts.versionFingerprint;
       }
     }
-    if (typeof opts?.loadTokensEst === "number") {
-      existing.loadTokensEst = (existing.loadTokensEst ?? 0) + opts.loadTokensEst;
-    }
     if (opts?.isRead) {
+      const prior = existing.readCount ? existing.loadTokensEst : 0;
+      existing.loadTokensEst = prior === null || opts.loadTokensEst == null
+        ? null
+        : prior + opts.loadTokensEst;
       existing.readCount += 1;
     }
   };
@@ -350,7 +351,9 @@ export function extractTurnSkillEvidence(
   const bucket: TurnSkillBucket =
     substantive.length === 0 ? "unassigned" : substantive.length === 1 ? "single_skill" : "shared";
   const primarySkill = bucket === "single_skill" ? substantive[0].skillSlug : null;
-  const totalSkillLoadTokensEst = observations.reduce((sum, o) => sum + (o.loadTokensEst ?? 0), 0);
+  const totalSkillLoadTokensEst = observations.some(o => o.readCount > 0 && o.loadTokensEst === null)
+    ? null
+    : observations.reduce((sum, o) => sum + (o.loadTokensEst ?? 0), 0);
 
   return {
     observations,

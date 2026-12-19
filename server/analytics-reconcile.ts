@@ -339,9 +339,29 @@ export async function reconcileLocalProviders(
         });
         if (signal.aborted) break;
 
+        const newMissing = usage.newMissingIntervals ?? 0;
+        const unitIsPartial = (u: (typeof usage.units)[number]) =>
+          usage.truncated ||
+          u.input === null ||
+          u.output === null ||
+          u.diagnosticFlags.some(
+            (f) =>
+              f === "missing_interval_in_turn" ||
+              f === "gap_after_reset" ||
+              f === "resumed_session_prior_history_excluded" ||
+              f === "inconsistent_cache_exceeds_input" ||
+              f.startsWith("non_monotone_") ||
+              f.startsWith("missing_baseline_"),
+          );
+        const hasPassGap = usage.truncated || newMissing > 0;
+        if (newMissing > 0 && mtimeMs >= consentAt) {
+          await store.recordCoverageGap("native_usage_gap", newMissing, Math.floor(mtimeMs));
+        }
+
         const eligibleUnits = usage.units.filter((u) => u.timestamp >= consentAt);
         if (eligibleUnits.length > 0) {
           const latest = eligibleUnits[eligibleUnits.length - 1];
+          const sessionPartial = hasPassGap || eligibleUnits.some((u) => unitIsPartial(u));
           await store.upsertSession({
             rawSessionId: sessionId,
             rawWorkspaceId: null,
@@ -351,9 +371,13 @@ export async function reconcileLocalProviders(
             model: latest.model || "unknown",
             sourceKind: "standalone_cli",
             activityMs: latest.timestamp,
-            coverage: usage.truncated ? "partial" : "complete",
+            coverage: sessionPartial ? "partial" : "complete",
             provisional: usage.provisional,
-            incompleteReason: usage.truncated ? "bounded_reconcile_truncated" : null,
+            incompleteReason: usage.truncated
+              ? "bounded_reconcile_truncated"
+              : newMissing > 0
+                ? "native_usage_gap"
+                : null,
           });
           result.unitsWritten += await store.upsertUsageUnits(
             eligibleUnits.map((u) => ({
@@ -361,6 +385,7 @@ export async function reconcileLocalProviders(
               rawSessionId: u.sessionId,
               rawWorkspaceId: null,
               rawTurnId: u.turnId && !u.turnInferred ? u.turnId : null,
+              prekeyedTurnKey: !u.turnId && u.turnKey && !u.turnInferred ? u.turnKey : null,
               provider: u.provider,
               model: u.model,
               timestampMs: u.timestamp,
@@ -373,10 +398,24 @@ export async function reconcileLocalProviders(
               reportedCostUsd: u.totalCostUsd,
               provisional: u.provisional,
               source: "provider_reconcile" as const,
-              coverage: usage.truncated ? ("partial" as const) : ("complete" as const),
+              coverage: unitIsPartial(u) ? ("partial" as const) : ("complete" as const),
               diagnosticFlags: u.diagnosticFlags,
             })),
           );
+        } else if (hasPassGap && mtimeMs >= consentAt) {
+          await store.upsertSession({
+            rawSessionId: sessionId,
+            rawWorkspaceId: null,
+            agentRole: "standalone_cli",
+            isBackground: false,
+            provider,
+            model: "unknown",
+            sourceKind: "standalone_cli",
+            activityMs: Math.floor(mtimeMs),
+            coverage: "partial",
+            provisional: usage.provisional,
+            incompleteReason: usage.truncated ? "bounded_reconcile_truncated" : "native_usage_gap",
+          });
         }
 
         if (usage.truncated) result.truncatedFiles += 1;
@@ -385,7 +424,8 @@ export async function reconcileLocalProviders(
           fileMtimeMs: Math.floor(mtimeMs),
           byteOffset: usage.nextByteOffset ?? size,
           resumeStateJson: usage.resumeState ? JSON.stringify(usage.resumeState) : null,
-          status: usage.truncated ? "partial" : "ok",
+          status: hasPassGap ? "partial" : "ok",
+          rawSessionId: sessionId,
         });
       } catch {
         // Do not abort whole pass on single unreadable file.
