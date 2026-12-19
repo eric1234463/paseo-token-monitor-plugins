@@ -1,4 +1,5 @@
-import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import type { PaseoAgent, OwnedSubscription, PaseoAgentListResult } from "@getpaseo/client";
 import { CacheIcon, CachePopover, UsageIcon, UsagePopover } from "./client/usage";
 import { providerId } from "./shared/usage";
@@ -8,9 +9,20 @@ import { TokenHistory } from "./client/history";
 import { MobileUsagePopover } from "./client/mobile-usage";
 import { BreakdownPopover } from "./client/breakdown";
 
+function TokenHistorySidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return (
+    <SidebarRow
+      icon="ChartColumn"
+      label="Token usage"
+      active={currentScreen?.screenId === "token-history"}
+      onPress={() => openScreen({ screenId: "token-history" })}
+    />
+  );
+}
+
 export default function contribute(client: PluginClientContext) {
-  client.addSurface("token-history", TokenHistory);
-  client.addSidebarItem({ id: "token-history", title: "Token usage", icon: "ChartColumn", surface: "token-history" });
+  client.addScreen({ id: "token-history", title: "Token usage", Component: TokenHistory });
+  client.addSidebarHeaderItem({ id: "token-history", title: "Token usage", Component: TokenHistorySidebarItem });
   const pills = new Map<string, { workspaceId: string; provider: string; cacheStore: CacheStore; registrations: PluginButtonRegistration[] }>();
   const lifetime = new AbortController();
   let subscription: OwnedSubscription<PaseoAgentListResult> | undefined;

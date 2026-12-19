@@ -120,16 +120,19 @@ test("UsageIcon uses static Usage label without compact speed polling and polls 
   assert.equal(label, "—tok/s");
 });
 
-test("compact composer keeps one trigger and restores Speed, Cache and a static Breakdown pill on desktop", async () => {
+async function loadClientEntry() {
   const component = () => null;
+  const TokenHistory = () => null;
+  const SidebarRow = () => null;
   const timestamps = [];
   const mocks = {
+    "@getpaseo/plugin/client/ui": { SidebarRow },
     "./client/usage": { UsageIcon: component, UsagePopover: component, CacheIcon: component, CachePopover: component },
     "./client/mobile-usage": { MobileUsagePopover: () => null },
     "./client/breakdown": { BreakdownPopover: () => null },
     "./shared/usage": { providerId: () => "codex" },
     "./client/cache": { createCacheStore: () => ({ update(agent, at) { timestamps.push(at); } }) },
-    "./client/history": { TokenHistory: component },
+    "./client/history": { TokenHistory },
   };
   const output = ts.transpileModule(readFileSync(resolve(__dirname, "../index.client.tsx"), "utf8"), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
@@ -139,11 +142,14 @@ test("compact composer keeps one trigger and restores Speed, Cache and a static 
     exports, AbortController, console,
     require: (id) => mocks[id] ?? require(id),
   });
+  const screens = [];
+  const headerItems = [];
   const pills = [];
   let observer;
   const release = () => {};
   const cleanup = exports.default({
-    addSurface() {}, addSidebarItem() {},
+    addScreen: (entry) => screens.push(entry),
+    addSidebarHeaderItem: (entry) => headerItems.push(entry),
     addComposerPill({ id, agentId, workspaceId, button }) {
       const entry = { id, agentId, workspaceId, ...button, removed: false };
       pills.push(entry);
@@ -154,8 +160,38 @@ test("compact composer keeps one trigger and restores Speed, Cache and a static 
     },
   });
   await Promise.resolve();
+  return { mocks, timestamps, screens, headerItems, pills, get observer() { return observer; }, cleanup };
+}
+
+test("Token usage registers a screen and standard SidebarRow header item", async () => {
+  const { mocks, screens, headerItems, cleanup } = await loadClientEntry();
+  assert.equal(screens.length, 1);
+  assert.equal(screens[0].id, "token-history");
+  assert.equal(screens[0].title, "Token usage");
+  assert.equal(screens[0].Component, mocks["./client/history"].TokenHistory);
+  assert.equal(headerItems.length, 1);
+  assert.equal(headerItems[0].id, "token-history");
+  assert.equal(headerItems[0].title, "Token usage");
+  const opened = [];
+  const openScreen = (input) => opened.push(input);
+  const inactive = headerItems[0].Component({ currentScreen: null, openScreen });
+  assert.equal(inactive.type, mocks["@getpaseo/plugin/client/ui"].SidebarRow);
+  assert.equal(inactive.props.icon, "ChartColumn");
+  assert.equal(inactive.props.label, "Token usage");
+  assert.equal(inactive.props.active, false);
+  inactive.props.onPress();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].screenId, "token-history");
+  assert.equal(headerItems[0].Component({ currentScreen: { screenId: "other", params: {} }, openScreen }).props.active, false);
+  assert.equal(headerItems[0].Component({ currentScreen: { screenId: "token-history", params: {} }, openScreen }).props.active, true);
+  await cleanup();
+});
+
+test("compact composer keeps one trigger and restores Speed, Cache and a static Breakdown pill on desktop", async () => {
+  const entry = await loadClientEntry();
+  const { mocks, timestamps, pills, cleanup } = entry;
   const agent = { id: "agent", workspaceId: "workspace", provider: "codex", updatedAt: "2026-01-01T00:00:00Z" };
-  const snapshot = () => observer.snapshot({ entries: [{ agent }] });
+  const snapshot = () => entry.observer.snapshot({ entries: [{ agent }] });
   snapshot();
   assert.deepEqual(pills.map((pill) => pill.id), ["usage-tokens", "usage-cache", "usage-context"]);
   assert.equal(pills[2].label, "Breakdown");
@@ -177,7 +213,7 @@ test("compact composer keeps one trigger and restores Speed, Cache and a static 
   assert.equal(pills.length, 3);
   assert.equal(timestamps[0], Date.parse(agent.updatedAt));
   assert.ok(pills.every(pill => !pill.removed));
-  observer.snapshot({ entries: [] });
+  entry.observer.snapshot({ entries: [] });
   assert.ok(pills.every(pill => pill.removed));
   await cleanup();
   assert.ok(pills.every((pill) => pill.removed));

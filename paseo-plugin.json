@@ -8,6 +8,6 @@
     "assets/cache.png"
   ],
   "requirements": {
-    "paseo": ">=0.11.0"
+    "paseo": ">=0.21.6"
   }
 }

@@ -78,7 +78,7 @@ The **Token usage** sidebar merges all providers into one unified efficiency das
 
 ## Install
 
-Requires Paseo daemon and client 0.11.0 or later with plugins enabled.
+Requires Paseo daemon and client 0.21.6 or later with plugins enabled.
 
 ```sh
 paseo plugin install npm:paseo-token-monitor-plugins

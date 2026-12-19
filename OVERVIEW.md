@@ -2,7 +2,7 @@ Track usage across Codex, Claude, Grok, Devin, Antigravity and Pi in Paseo. Comp
 
 ## Setup
 
-Requires Paseo daemon and client 0.11.0 or later with plugins enabled. Use Paseo’s native Usage view for account limits and reset times.
+Requires Paseo daemon and client 0.21.6 or later with plugins enabled. Use Paseo’s native Usage view for account limits and reset times.
 
 Custom log locations are honored through CODEX_HOME, CLAUDE_CONFIG_DIR or CLAUDE_HOME, GROK_HOME, XDG_DATA_HOME (Devin), and ANTIGRAVITY_HOME (Antigravity). Antigravity token history and turn output read retained local transcripts under brain/<sessionId>/.system_generated/logs/transcript.jsonl, and live turn speed falls back to ACP turn usage when available.
 
