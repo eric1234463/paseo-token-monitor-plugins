@@ -444,7 +444,7 @@ export function buildWeeklyReport(input: WeeklyReportInput): WeeklyReportResult 
   lines.push(`- **Provisional units:** ${totals.provisionalUnitCount} / ${totals.unitCount} (kept separate; unverified providers remain marked provisional).`);
   lines.push(`- **Incomplete sessions:** ${coverage.incompleteSessionCount}`);
   lines.push(`- **Paused/disabled windows in week:** ${coverage.disabledIntervalCount} (${coverage.disabledMinutesInWeek} min excluded; never backfilled).`);
-  lines.push(`- **Excluded workspaces active:** ${coverage.excludedWorkspaceCount}`);
+  lines.push(`- **Workspaces excluded during this week** · ${coverage.excludedWorkspaceCount}`);
   if (coverage.unsupportedProviders.length > 0) {
     lines.push(`- **Unsupported/unreadable providers:** ${coverage.unsupportedProviders.map(sanitizeLabel).join(", ")}`);
   }

@@ -630,8 +630,23 @@ async function withWeekBoundary(t, { model = "demo", latencyMs = null } = {}) {
     rawObsId: "obs", timestampMs: end, skillSlug: "review", evidenceKind: "skill_md_read", versionFingerprint,
     readCount, loadTokensEst, turnBucket: "single_skill" }]);
   await unit(-1000, 100);
-  return { store, unit, observe, current: async () => (await store.querySkillTrends("2026-W51"))[0] };
+  return { store, unit, observe, setClock: ms => { clock = ms; }, current: async () => (await store.querySkillTrends("2026-W51"))[0] };
 }
+
+test("a workspace excluded and re-included in one week affects only overlapping report and trend weeks", async t => {
+  const { store, current, setClock } = await withWeekBoundary(t);
+  setClock(Date.parse("2026-12-15T12:00:00+08:00"));
+  await store.excludeWorkspace("private");
+  setClock(Date.parse("2026-12-18T12:00:00+08:00"));
+  await store.includeWorkspace("private");
+  setClock(Date.parse("2026-12-22T12:00:00+08:00"));
+  const data = await store.queryWeekData("2026-W51");
+  assert.equal(data.coverage.excludedWorkspaceCount, 1);
+  assert.equal(data.coverage.hasCoverageGaps, true);
+  assert.equal((await current()).weeks.at(-1).partialWeek, true);
+  assert.equal((await current()).weeks.at(-2).partialWeek, false);
+  assert.equal((await store.queryWeekData("2026-W50")).coverage.excludedWorkspaceCount, 0);
+});
 
 test("an exact turn with no duration and Sunday/Monday units cannot claim a full Monday sample", async t => {
   const { unit, current, store } = await withWeekBoundary(t);

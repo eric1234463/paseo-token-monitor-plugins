@@ -679,6 +679,9 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
       // Keep turn-level context window snapshot separate from additive native usage_units.
       // Never write liveAgent.lastUsage into usage_units (avoids stale/cumulative double counting).
       const lastUsage = liveAgent?.lastUsage ?? null;
+      // A delayed provider flush is a pending session reading. The turn's own
+      // timeline and parser coverage still apply when those counters arrive.
+      const turnCoverage = coverage;
       if (nativeUnitsWritten === 0) {
         coverage = "partial";
         incompleteReason = incompleteReason ?? "native_log_pending";
@@ -744,7 +747,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
         ctxVisibleTotalTokensEst,
         workflowLabel,
         workflowVersion,
-        coverage,
+        coverage: turnCoverage,
         source: "live_hook",
       });
     }, () => {

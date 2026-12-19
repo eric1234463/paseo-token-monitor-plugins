@@ -59,6 +59,32 @@ test("analytics store refuses symlinked db path gracefully without crashing", { 
   assert.equal(status.storageAvailable, false);
   assert.equal(status.recordingState, "unavailable");
   assert.ok(status.lastError && status.lastError.includes("symlink"));
+  const deletion = await store.deleteAllData();
+  assert.equal(deletion.ok, false);
+  assert.equal(deletion.rotatedKey, false);
+  assert.equal(readFileSync(decoy, "utf8"), "decoy");
+  assert.equal(existsSync(store.paths.keyPath), false);
+  assert.equal((await store.getStatus()).lastError, status.lastError);
+});
+
+test("deletion leaves the key and weekly reports intact when the database cannot open", async (t) => {
+  const directory = makeTempDir("analytics-failed-open-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createAnalyticsStore({ directory });
+  t.after(() => store.close());
+  mkdirSync(store.paths.keyDir, { recursive: true });
+  mkdirSync(store.paths.reportsDir, { recursive: true });
+  const report = join(store.paths.reportsDir, "2026-W50.md");
+  const key = Buffer.alloc(32, 23);
+  writeFileSync(store.paths.keyPath, key);
+  writeFileSync(report, "weekly report");
+  writeFileSync(store.paths.dbPath, "invalid sqlite database");
+  const deletion = await store.deleteAllData();
+  assert.equal(deletion.ok, false);
+  assert.equal(deletion.rotatedKey, false);
+  assert.equal(deletion.deletedReports, 0);
+  assert.deepEqual(readFileSync(store.paths.keyPath), key);
+  assert.equal(readFileSync(report, "utf8"), "weekly report");
 });
 
 test("analytics store persists across reload, dedupes units, honors pause/exclude, deletes with key rotation, and keeps raw data private", async (t) => {
@@ -281,4 +307,22 @@ test("retention prunes detail rows older than 90 days and reports older than 12 
   const status = await store.getStatus();
   assert.equal(status.counts.usageUnits, 1);
   assert.equal(status.counts.reports, 1);
+});
+
+test("retention retries a failed report removal and counts only successful deletions", async t => {
+  const directory = makeTempDir("analytics-retention-retry-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const store = createAnalyticsStore({ directory });
+  t.after(() => store.close());
+  await store.grantConsent(true);
+  const report = await store.saveWeeklyReport("2025-W02", "old", { sessionCount: 1, turnCount: 1, status: "ready" });
+  rmSync(report.filePath);
+  mkdirSync(report.filePath);
+  const now = Date.parse("2026-12-19T12:00:00+08:00");
+  assert.equal((await store.pruneRetention(now)).prunedReports, 0);
+  assert.equal((await store.getStatus()).counts.reports, 1);
+  rmSync(report.filePath, { recursive: true });
+  writeFileSync(report.filePath, "old");
+  assert.equal((await store.pruneRetention(now)).prunedReports, 1);
+  assert.equal(existsSync(report.filePath), false);
 });

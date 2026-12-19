@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, readFileSync } = require("node:fs");
+const { mkdtempSync, rmSync, readFileSync, mkdirSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
@@ -204,4 +204,55 @@ test("cross-week sessions split cleanly by unit timestamp and weekly catchup gen
   assert.equal(readinessOff.recordingState, "active");
   assert.equal(readinessOff.weeklyEnabled, false);
   assert.equal(readinessOff.readyForAiReview, false);
+});
+
+async function readyStore(t) {
+  const directory = mkdtempSync(join(tmpdir(), "weekly-readiness-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  let clock = Date.parse("2026-12-07T00:00:00+08:00");
+  const store = createAnalyticsStore({ directory, now: () => clock });
+  t.after(() => store.close());
+  await store.grantConsent(true);
+  clock = Date.parse("2026-12-14T09:05:00+08:00");
+  return { store, readIndex: () => JSON.parse(readFileSync(store.paths.readinessPath, "utf8")), now: () => clock };
+}
+
+test("disabling weekly review wins a race with an earlier readiness publication", async t => {
+  const { store, readIndex } = await readyStore(t);
+  const fs = require("node:fs/promises");
+  const rename = fs.rename;
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let first = true;
+  t.mock.method(fs, "rename", async (from, to) => {
+    if (first && to === store.paths.readinessPath) {
+      first = false;
+      blocked.resolve();
+      await release.promise;
+    }
+    return rename(from, to);
+  });
+  const publication = store.saveWeeklyReport("2026-W50", "report", { sessionCount: 1, turnCount: 1, status: "ready" });
+  await blocked.promise;
+  const disable = store.setWeeklyEnabled(false);
+  // Allow the second write to overtake the first if the publisher is not serialized.
+  await Promise.race([disable, new Promise(resolve => setTimeout(resolve, 60))]);
+  release.resolve();
+  await Promise.all([publication, disable]);
+  assert.equal(readIndex().weeklyEnabled, false);
+  assert.equal(readIndex().readyForAiReview, false);
+});
+
+test("weekly catchup repairs a missing readiness index without new data and then stops", async t => {
+  const { store, readIndex, now } = await readyStore(t);
+  const c = createAnalyticsController(new AbortController().signal, { store, roots: {}, now, disableTimers: true });
+  t.after(() => c.stop());
+  rmSync(store.paths.readinessPath);
+  mkdirSync(store.paths.readinessPath);
+  await assert.rejects(c.checkWeeklyCatchup());
+  rmSync(store.paths.readinessPath, { recursive: true });
+  const saved = await c.checkWeeklyCatchup();
+  assert.ok(saved);
+  assert.equal(readIndex().latestContentSha256, saved.contentSha256);
+  assert.equal(await c.checkWeeklyCatchup(), null);
 });

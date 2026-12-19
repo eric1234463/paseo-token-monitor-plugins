@@ -622,7 +622,8 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       try {
         const st = await lstat(dbPath);
         if (st.isSymbolicLink()) throw new Error("Refusing to open symlinked analytics database.");
-        exists = st.isFile();
+        if (!st.isFile()) throw new Error("Invalid analytics database path.");
+        exists = true;
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
       }
@@ -737,7 +738,16 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     };
   };
 
-  const writeReadinessIndex = async (conn: SqliteDatabase): Promise<void> => {
+  // Serialize atomic renames as well as the state reads. A slow report publication
+  // must never overwrite a later completed change to the weekly opt-in.
+  let readinessTail = Promise.resolve();
+  const writeReadinessIndex = (conn: SqliteDatabase): Promise<void> => {
+    const write = readinessTail.then(() => publishReadinessIndex(conn));
+    readinessTail = write.catch(() => {});
+    return write;
+  };
+
+  const publishReadinessIndex = async (conn: SqliteDatabase): Promise<void> => {
     const ctrl = readControlRow(conn);
     const latest = listWeeklyReportsSync(conn)[0] ?? null;
     const recordingState: RecordingState = !storageAvailable
@@ -931,6 +941,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       conn
         .prepare("INSERT INTO excluded_workspace_intervals(workspace_key, excluded_at, reincluded_at) VALUES (?, ?, NULL)")
         .run(exclKey, ts);
+      bumpWeekRevisionSync(conn, ts);
     }
     // Exclusion is prospective: do NOT delete previously authorized historical weekly reports.
     return { workspaceKey: exclKey };
@@ -941,9 +952,10 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     if (!conn) throw new Error("Analytics storage not initialized.");
     const exclKey = exclusionWorkspaceKey(rawWorkspaceId);
     const ts = now();
-    conn
+    const updated = conn
       .prepare("UPDATE excluded_workspace_intervals SET reincluded_at = ? WHERE workspace_key = ? AND reincluded_at IS NULL")
       .run(ts, exclKey);
+    if (updated.changes) bumpWeekRevisionSync(conn, ts);
     return { workspaceKey: exclKey };
   };
 
@@ -956,6 +968,12 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       .get<{ hit: number }>(exclKey);
     return { excluded: Boolean(row), workspaceKey: exclKey };
   };
+
+  const excludedWorkspacesInWeek = (conn: SqliteDatabase, startMs: number, endMs: number): number =>
+    conn.prepare(
+      `SELECT COUNT(DISTINCT workspace_key) AS cnt FROM excluded_workspace_intervals
+       WHERE excluded_at < ? AND (reincluded_at IS NULL OR (reincluded_at > ? AND reincluded_at > excluded_at))`,
+    ).get<{ cnt: number }>(endMs, startMs)?.cnt ?? 0;
 
   const bumpWeekRevisionSync = (conn: SqliteDatabase, tsMs: number): void => {
     const wk = hktWeekId(tsMs);
@@ -2102,6 +2120,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         startMs < detailRetentionCutoff ||
         hasDisabled ||
         hasGap ||
+        excludedWorkspacesInWeek(conn, startMs, endMs) > 0 ||
         beforeOrMidConsent;
 
       return { weekId, startMs, partialWeek, units: wUnits, turns: wTurns };
@@ -2514,10 +2533,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       if (e > s) disabledMs += e - s;
     }
 
-    const excludedWsCount =
-      conn
-        .prepare("SELECT COUNT(DISTINCT workspace_key) AS cnt FROM excluded_workspace_intervals WHERE reincluded_at IS NULL")
-        .get<{ cnt: number }>()?.cnt ?? 0;
+    const excludedWsCount = excludedWorkspacesInWeek(conn, startMs, endMs);
 
     const gapRows = conn
       .prepare("SELECT kind, SUM(count) AS total FROM coverage_gaps WHERE timestamp_ms >= ? AND timestamp_ms < ? GROUP BY kind")
@@ -2927,6 +2943,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       excludedWorkspaceCount: excludedWsCount,
       incompleteSessionCount,
       hasCoverageGaps:
+        excludedWsCount > 0 ||
         queueOverflowCount > 0 ||
         unmappedSkippedCount > 0 ||
         oversizeFilesCount > 0 ||
@@ -3031,11 +3048,12 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       )
       .run(weekId, startMs, endMs, generatedAt, fileName, sha256, meta.sessionCount, meta.turnCount, meta.status);
 
-    // Stamp ONLY the pre-read expected revision — never the DB's later post-write revision!
-    // If a concurrent edit arrived during async build/write, next tick sees revision !== savedRevision and rebuilds.
-    conn.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)").run(`week_saved_rev:${weekId}`, revToStamp);
-
+    // A saved revision means both the report and its index were published.
+    // Invalidate even an identical old revision so a failed write is retried.
+    const revisionKey = `week_saved_rev:${weekId}`;
+    conn.prepare("DELETE FROM schema_meta WHERE key = ?").run(revisionKey);
     await writeReadinessIndex(conn);
+    conn.prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)").run(revisionKey, revToStamp);
     return {
       weekId,
       startMs,
@@ -3124,11 +3142,16 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       .all<{ week_id: string; file_name: string }>(reportCutoff);
     let prunedReports = 0;
     for (const r of expiredReports) {
-      if (isOwnedWeeklyReportFileName(r.file_name)) {
-        const target = join(reportsDir, r.file_name);
-        if (dirname(resolve(target)) === resolve(reportsDir)) {
-          await rm(target, { force: true }).catch(() => {});
-        }
+      if (!isOwnedWeeklyReportFileName(r.file_name)) continue;
+      const target = join(reportsDir, r.file_name);
+      if (dirname(resolve(target)) !== resolve(reportsDir)) continue;
+      try {
+        await assertNotSymlink(reportsDir);
+        await rm(target, { force: true });
+      } catch (error) {
+        // Keep the row so the next retention pass can retry the file.
+        await recordError(error);
+        continue;
       }
       prunedReports += conn.prepare("DELETE FROM weekly_reports WHERE week_id = ?").run(r.week_id).changes;
     }
@@ -3149,6 +3172,14 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     let deletedReports = 0;
     const errors: string[] = [];
     const conn = await ensureOpen(false);
+    // A failed open is different from a fresh install. Keep the key and reports
+    // intact until we can actually remove the existing database rows.
+    if (!conn && (closed || !storageAvailable)) {
+      return {
+        ok: false, deletedRows, deletedReports, rotatedKey: false,
+        error: "Cannot open the analytics database. Check local storage and reload before retrying.",
+      };
+    }
     if (conn) {
       const deleteTs = now();
       conn.exec("BEGIN");

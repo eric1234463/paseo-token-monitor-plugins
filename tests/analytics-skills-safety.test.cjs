@@ -606,7 +606,9 @@ test("accounting regression: live_hook lastUsage never double-counts with delaye
         current: () => liveAgent,
         refresh: async () => {},
         commands: async () => [],
-        timeline: { refetch: async () => ({ entries: [] }) },
+        timeline: { refetch: async () => ({ entries: [
+          { id: "event-1", turnId: "turn-latest", item: { type: "user_message", text: "review" } },
+        ] }) },
       }),
     },
   };
@@ -681,6 +683,21 @@ test("accounting regression: live_hook lastUsage never double-counts with delaye
   assert.ok(diffSkill);
   assert.equal(diffSkill.alignedSingleSkillTurns, 0);
   assert.equal(diffSkill.medianAlignedInputTokens, null);
+
+  // A subsequent native record has a real turn id. Only its deltas belong to this skill.
+  require("node:fs").appendFileSync(logFile, [
+    { type: "turn_context", payload: { model: "gpt-5.4", turn_id: "turn-latest" } },
+    { type: "event_msg", timestamp: new Date(clock + 2000).toISOString(), payload: {
+      type: "token_count", info: {
+        total_token_usage: { input_tokens: 1600, cached_input_tokens: 0, output_tokens: 220 },
+        last_token_usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 20 },
+      },
+    } },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  await controller.runBackgroundReconcile();
+  const perf = await controller.store.querySkillPerformance("2026-W50");
+  assert.equal(perf.summary.rows.find(r => r.method === "exact")?.inputTokens, 100);
+  assert.equal(perf.trends.find(r => r.method === "exact")?.weeks.at(-1).totalTokens.p50, 120);
 });
 
 test("context composition records disjoint per-category visible estimates, preserves unknown on missing timeline, and avoids double-summing SKILL.md load", async (t) => {
