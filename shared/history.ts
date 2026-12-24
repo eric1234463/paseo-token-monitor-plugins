@@ -3,6 +3,8 @@ import type { RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
 import type { SupportedProvider } from "./usage";
 import { providerIds, providerSpec } from "./providers";
+import { estimateModelApiCost, formatEstimatedUsd } from "./pricing";
+import type { EstimatedCostBreakdown } from "./pricing";
 
 export type Period = "daily" | "weekly" | "monthly";
 const DAY = 86_400_000;
@@ -133,6 +135,9 @@ export interface UnifiedModelEntry {
   sharePct: number;
   cacheHitPct: number | null;
   freshPerOutput: number | null;
+  estimatedCostUsd: number | null;
+  cacheSavingsUsd: number | null;
+  costBreakdown: EstimatedCostBreakdown | null;
   modelIndexInProvider: number;
 }
 
@@ -146,6 +151,8 @@ export interface UnifiedProviderGroup {
   totalInput: number;
   output: number;
   cacheHitPct: number | null;
+  estimatedCostUsd: number | null;
+  costPartial: boolean;
   models: UnifiedModelEntry[];
 }
 
@@ -176,6 +183,12 @@ export interface UnifiedHistorySummary {
   cacheHitPct: number | null;
   freshBurnPct: number | null;
   freshPerOutput: number | null;
+  estimatedCostUsd: number | null;
+  cacheSavingsUsd: number | null;
+  dailyAvgCostUsd: number | null;
+  pricedTokenSharePct: number | null;
+  unpricedModelCount: number;
+  costPartial: boolean;
   cacheCoveragePartial: boolean;
   hasIncompleteRows: boolean;
   dayCount: number;
@@ -314,6 +327,12 @@ export function summarizeHistory(
   }
 
   const providers: UnifiedProviderGroup[] = [];
+  let estimatedCostSum = 0;
+  let cacheSavingsSum = 0;
+  let pricedModelCount = 0;
+  let unpricedModelCount = 0;
+  let pricedTokenTotal = 0;
+
   for (const [provider, providerRows] of grouped.entries()) {
     let pTotal = 0;
     let pInput = 0;
@@ -322,6 +341,9 @@ export function summarizeHistory(
     let pOutput = 0;
     let pCacheEligibleCached = 0;
     let pCacheEligibleInput = 0;
+    let pCostSum = 0;
+    let pPricedCount = 0;
+    let pUnpricedCount = 0;
 
     const sortedModels = [...providerRows].sort((a, b) =>
       (rowTotalTokens(b) ?? -1) - (rowTotalTokens(a) ?? -1) || a.model.localeCompare(b.model),
@@ -338,6 +360,19 @@ export function summarizeHistory(
         pCacheEligibleCached += row.cacheInput;
         pCacheEligibleInput += row.totalInput;
       }
+      const costBreakdown = estimateModelApiCost(row.model, row);
+      const hasActivity = (mTotal ?? row.totalInput ?? row.input ?? row.output ?? 0) > 0;
+      if (costBreakdown !== null) {
+        pCostSum += costBreakdown.totalUsd;
+        pPricedCount += 1;
+        estimatedCostSum += costBreakdown.totalUsd;
+        cacheSavingsSum += costBreakdown.cacheSavingsUsd;
+        pricedModelCount += 1;
+        if (mTotal !== null) pricedTokenTotal += mTotal;
+      } else if (hasActivity) {
+        pUnpricedCount += 1;
+        unpricedModelCount += 1;
+      }
       return {
         key: `${row.provider}:${row.model}`,
         provider: row.provider,
@@ -351,6 +386,9 @@ export function summarizeHistory(
         sharePct: totalTokens > 0 && mTotal !== null ? (mTotal / totalTokens) * 100 : 0,
         cacheHitPct: cacheHitPercent(row.cacheInput, row.totalInput),
         freshPerOutput: row.input !== null && row.output !== null && row.output > 0 ? row.input / row.output : null,
+        estimatedCostUsd: costBreakdown ? costBreakdown.totalUsd : null,
+        cacheSavingsUsd: costBreakdown ? costBreakdown.cacheSavingsUsd : null,
+        costBreakdown,
         modelIndexInProvider: index,
       };
     });
@@ -365,6 +403,8 @@ export function summarizeHistory(
       totalInput: pTotalInput,
       output: pOutput,
       cacheHitPct: pCacheEligibleInput > 0 ? (pCacheEligibleCached / pCacheEligibleInput) * 100 : null,
+      estimatedCostUsd: pPricedCount > 0 ? pCostSum : null,
+      costPartial: pUnpricedCount > 0,
       models,
     });
   }
@@ -377,6 +417,12 @@ export function summarizeHistory(
   const activeDayCount = activeDays.length;
   const dailyAvgTokens = activeDayCount > 0 ? totalTokens / activeDayCount : null;
 
+  const estimatedCostUsd = pricedModelCount > 0 ? estimatedCostSum : totalTokens === 0 && filteredRows.length === 0 ? 0 : null;
+  const cacheSavingsUsd = pricedModelCount > 0 ? cacheSavingsSum : null;
+  const dailyAvgCostUsd = estimatedCostUsd !== null && activeDayCount > 0 ? estimatedCostUsd / activeDayCount : null;
+  const pricedTokenSharePct = totalTokens > 0 ? (pricedTokenTotal / totalTokens) * 100 : null;
+  const costPartial = unpricedModelCount > 0;
+
   const cacheHitPct = cacheEligibleInput > 0 ? (cacheEligibleCached / cacheEligibleInput) * 100 : null;
   const freshBurnPct = cacheHitPct !== null ? Math.max(0, 100 - cacheHitPct) : null;
   const freshPerOutput = output > 0 ? freshInput / output : null;
@@ -386,11 +432,25 @@ export function summarizeHistory(
     const top = [...segments].sort((a, b) => (b.totalTokens ?? -1) - (a.totalTokens ?? -1))[0];
     if (top && top.totalTokens !== null && top.totalTokens > 0) {
       const cacheNote = top.cacheHitPct !== null ? ` · ${Math.round(top.cacheHitPct)}% cache hit` : "";
+      const costNote = top.estimatedCostUsd !== null ? ` · est. ${formatEstimatedUsd(top.estimatedCostUsd)}` : "";
       insights.push({
         id: "top-driver",
         tone: "accent",
         title: "Top burn driver",
-        detail: `${top.model} (${top.providerLabel}) used ${Math.round(top.sharePct)}% of tokens (${compactTokens(top.totalTokens)}${cacheNote}).`,
+        detail: `${top.model} (${top.providerLabel}) used ${Math.round(top.sharePct)}% of tokens (${compactTokens(top.totalTokens)}${cacheNote}${costNote}).`,
+      });
+    }
+
+    const topCost = [...segments]
+      .filter((m) => m.estimatedCostUsd !== null && m.estimatedCostUsd > 0)
+      .sort((a, b) => (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1))[0];
+    if (topCost && top && topCost.key !== top.key && topCost.estimatedCostUsd !== null && estimatedCostUsd !== null && estimatedCostUsd > 0) {
+      const costSharePct = (topCost.estimatedCostUsd / estimatedCostUsd) * 100;
+      insights.push({
+        id: "top-cost-driver",
+        tone: "warning",
+        title: "Top cost driver",
+        detail: `${topCost.model} (${topCost.providerLabel}) accounts for ~${Math.round(costSharePct)}% of est. billing (${formatEstimatedUsd(topCost.estimatedCostUsd)}) from ${Math.round(topCost.sharePct)}% of tokens.`,
       });
     }
 
@@ -436,6 +496,12 @@ export function summarizeHistory(
     cacheHitPct,
     freshBurnPct,
     freshPerOutput,
+    estimatedCostUsd,
+    cacheSavingsUsd,
+    dailyAvgCostUsd,
+    pricedTokenSharePct,
+    unpricedModelCount,
+    costPartial,
     cacheCoveragePartial,
     hasIncompleteRows,
     dayCount,

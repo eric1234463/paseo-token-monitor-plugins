@@ -14,12 +14,13 @@ import {
 } from "../shared/history";
 import type { HealthTone, Period, UnifiedModelEntry } from "../shared/history";
 import { providerSpec } from "../shared/providers";
+import { formatEstimatedUsd } from "../shared/pricing";
 import { formatHkt } from "../shared/usage";
 import type { SupportedProvider } from "../shared/usage";
 import { DailyTokenChart, modelSegmentColor, providerBaseColor, toneColor } from "./bar-chart";
 import { AgentProfilerAndWorkspaceSection, AnalyticsHistoryCard } from "./analytics-panel";
 
-type SortKey = "total" | "fresh" | "cache" | "output";
+type SortKey = "total" | "cost" | "fresh" | "cache" | "output";
 
 const compact = (value: number) =>
   new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
@@ -182,6 +183,7 @@ function ModelEfficiencyCard({
 
       <View style={{ flexDirection: "row", flexWrap: compactLayout ? "wrap" : "nowrap", gap: 12 }}>
         {([
+          ["Est. cost", entry.estimatedCostUsd !== null ? formatEstimatedUsd(entry.estimatedCostUsd) : "Unpriced"],
           ["Total", entry.totalTokens !== null ? compact(entry.totalTokens) : "Not provided"],
           ["Fresh in", entry.input !== null ? compact(entry.input) : "Not provided"],
           ["Cache in", entry.cacheInput !== null ? compact(entry.cacheInput) : "Not provided"],
@@ -259,6 +261,7 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
 
   const sortedModels = activeSummary
     ? [...activeSummary.segments].sort((a, b) => {
+        if (sortBy === "cost") return (b.estimatedCostUsd ?? -1) - (a.estimatedCostUsd ?? -1) || (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
         if (sortBy === "fresh") return (b.input ?? -1) - (a.input ?? -1) || (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
         if (sortBy === "cache") return (b.cacheHitPct ?? -1) - (a.cacheHitPct ?? -1) || (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
         if (sortBy === "output") return (b.output ?? -1) - (a.output ?? -1) || (b.totalTokens ?? -1) - (a.totalTokens ?? -1);
@@ -466,6 +469,48 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
               theme={theme}
             />
             <KpiCard
+              label="Est. API billing"
+              value={
+                activeSummary.estimatedCostUsd !== null
+                  ? `${activeSummary.costPartial ? "~" : ""}${formatEstimatedUsd(activeSummary.estimatedCostUsd)}`
+                  : "N/A"
+              }
+              badgeText={
+                activeSummary.estimatedCostUsd === null
+                  ? "Unpriced"
+                  : activeSummary.costPartial
+                    ? `${activeSummary.pricedTokenSharePct !== null ? `${Math.round(activeSummary.pricedTokenSharePct)}% ` : ""}Partial`
+                    : "List rates"
+              }
+              badgeTone={
+                activeSummary.estimatedCostUsd === null
+                  ? "neutral"
+                  : activeSummary.costPartial
+                    ? "warning"
+                    : "accent"
+              }
+              detail={(() => {
+                if (activeSummary.estimatedCostUsd === null) {
+                  return activeSummary.unpricedModelCount > 0
+                    ? `No list rates for ${activeSummary.unpricedModelCount} ${activeSummary.unpricedModelCount === 1 ? "model" : "models"}`
+                    : "Public API list-rate estimate";
+                }
+                const parts: string[] = [];
+                if (activeSummary.dayCount > 1 && activeSummary.dailyAvgCostUsd !== null) {
+                  parts.push(`Avg ${formatEstimatedUsd(activeSummary.dailyAvgCostUsd)}/active day`);
+                }
+                if (activeSummary.cacheSavingsUsd !== null && activeSummary.cacheSavingsUsd >= 0.01) {
+                  parts.push(`Saved ${formatEstimatedUsd(activeSummary.cacheSavingsUsd)} via cache`);
+                }
+                if (activeSummary.costPartial) {
+                  parts.push(`${activeSummary.unpricedModelCount} unpriced`);
+                }
+                return parts.length > 0 ? parts.join(" · ") : "Estimated from public API list rates";
+              })()}
+              compactLayout={layout.compact}
+              theme={theme}
+            />
+            <KpiCard
               label="Cache hit ratio"
               value={activeSummary.cacheHitPct !== null ? `${Math.round(activeSummary.cacheHitPct)}%` : "N/A"}
               badgeText={cacheHealth.label}
@@ -638,6 +683,9 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
                         </Text>
                         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
                           {shareText} · {compact(group.totalTokens)}
+                          {group.estimatedCostUsd !== null
+                            ? ` · ${group.costPartial ? "~" : ""}${formatEstimatedUsd(group.estimatedCostUsd)}`
+                            : ""}
                         </Text>
                       </Pressable>
                     );
@@ -700,10 +748,14 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
                   >
                     <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
                       {selectedSegment.model} ({selectedSegment.providerLabel}) · {formatCount(selectedSegment.totalTokens)} tokens ({selectedSegment.sharePct.toFixed(1)}%)
+                      {selectedSegment.estimatedCostUsd !== null ? ` · Est. ${formatEstimatedUsd(selectedSegment.estimatedCostUsd)}` : ""}
                     </Text>
                     <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontVariant: ["tabular-nums"] }}>
                       Fresh in {formatCount(selectedSegment.input)} · Cache in {formatCount(selectedSegment.cacheInput)} · Output {formatCount(selectedSegment.output)}
                       {selectedSegment.cacheHitPct !== null ? ` · Cache ${Math.round(selectedSegment.cacheHitPct)}%` : ""}
+                      {selectedSegment.costBreakdown
+                        ? ` · Bill: in ${formatEstimatedUsd(selectedSegment.costBreakdown.inputUsd)} + cache ${formatEstimatedUsd(selectedSegment.costBreakdown.cacheReadUsd)} + out ${formatEstimatedUsd(selectedSegment.costBreakdown.outputUsd)}`
+                        : " · Rate unpriced"}
                     </Text>
                   </View>
                 ) : null}
@@ -778,6 +830,7 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
                 {([
                   ["total", "Total"],
+                  ["cost", "Est. cost"],
                   ["fresh", "Fresh burn"],
                   ["cache", "Cache %"],
                   ["output", "Output"],
@@ -843,6 +896,9 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
                 Updated {formatHkt(query.data.fetchedAt)}
               </Text>
             </View>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11 }}>
+              Est. API billing uses public list rates (excludes subscriptions, discounts, and cache-write surcharges).
+            </Text>
             {showSources ? (
               <View
                 style={{
