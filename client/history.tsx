@@ -25,6 +25,8 @@ type SortKey = "total" | "cost" | "fresh" | "cache" | "output";
 const compact = (value: number) =>
   new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const formatCount = (value: number | null) => (value === null ? "Not provided" : value.toLocaleString("en-US"));
+const formatRate = (value: number) =>
+  value === 0 ? "$0" : `$${Number(value.toFixed(value >= 1 ? 2 : 4))}`;
 
 function StatusPill({
   text,
@@ -99,6 +101,7 @@ function KpiCard({
 
 function ModelEfficiencyCard({
   entry,
+  totalEstimatedCostUsd,
   color,
   selected,
   onPress,
@@ -106,6 +109,7 @@ function ModelEfficiencyCard({
   compactLayout,
 }: {
   entry: UnifiedModelEntry;
+  totalEstimatedCostUsd: number | null;
   color: string;
   selected: boolean;
   onPress: () => void;
@@ -119,11 +123,15 @@ function ModelEfficiencyCard({
   const freshVal = entry.input ?? 0;
   const outputVal = entry.output ?? 0;
   const barSum = cacheVal + freshVal + outputVal;
+  const costSharePct =
+    entry.estimatedCostUsd !== null && totalEstimatedCostUsd !== null && totalEstimatedCostUsd > 0
+      ? (entry.estimatedCostUsd / totalEstimatedCostUsd) * 100
+      : null;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${entry.model} on ${entry.providerLabel}: Total ${formatCount(entry.totalTokens)}, ${cacheBadge}`}
+      accessibilityLabel={`${entry.model} on ${entry.providerLabel}: Total ${formatCount(entry.totalTokens)}, Est. cost ${formatEstimatedUsd(entry.estimatedCostUsd)}, ${cacheBadge}`}
       accessibilityState={{ selected }}
       onPress={onPress}
       style={{
@@ -161,7 +169,18 @@ function ModelEfficiencyCard({
             </Text>
           ) : null}
         </View>
-        <StatusPill text={cacheBadge} tone={cacheHealth.tone} theme={theme} />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <StatusPill
+            text={
+              entry.estimatedCostUsd !== null
+                ? `${formatEstimatedUsd(entry.estimatedCostUsd)}${costSharePct !== null ? ` · ${costSharePct >= 1 ? `${Math.round(costSharePct)}%` : "<1%"}` : ""}`
+                : "Unpriced"
+            }
+            tone={entry.estimatedCostUsd !== null ? "accent" : "neutral"}
+            theme={theme}
+          />
+          <StatusPill text={cacheBadge} tone={cacheHealth.tone} theme={theme} />
+        </View>
       </View>
 
       {hasBar && barSum > 0 ? (
@@ -198,6 +217,12 @@ function ModelEfficiencyCard({
           </View>
         ))}
       </View>
+
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+        {entry.costBreakdown
+          ? `API billing: In ${formatEstimatedUsd(entry.costBreakdown.inputUsd)} + Cache ${formatEstimatedUsd(entry.costBreakdown.cacheReadUsd)} + Out ${formatEstimatedUsd(entry.costBreakdown.outputUsd)}${entry.costBreakdown.cacheSavingsUsd >= 0.01 ? ` · Saved ${formatEstimatedUsd(entry.costBreakdown.cacheSavingsUsd)} via cache` : ""} · Rates ${formatRate(entry.costBreakdown.rate.inputPerMillion)}/${formatRate(entry.costBreakdown.rate.cacheReadPerMillion)}/${formatRate(entry.costBreakdown.rate.outputPerMillion)} per 1M`
+          : "API billing: Unpriced (no public API list rate matched)"}
+      </Text>
     </Pressable>
   );
 }
@@ -728,7 +753,8 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
                               fontVariant: ["tabular-nums"],
                             }}
                           >
-                            {seg.model} ({seg.sharePct >= 1 ? `${Math.round(seg.sharePct)}%` : "<1%"})
+                            {seg.model} ({seg.sharePct >= 1 ? `${Math.round(seg.sharePct)}%` : "<1%"}
+                            {seg.estimatedCostUsd !== null ? ` · ${formatEstimatedUsd(seg.estimatedCostUsd)}` : ""})
                           </Text>
                         </Pressable>
                       );
@@ -843,6 +869,7 @@ export function TokenHistory({ theme, layout, host }: PluginSurfaceProps) {
                 <ModelEfficiencyCard
                   key={entry.key}
                   entry={entry}
+                  totalEstimatedCostUsd={activeSummary.estimatedCostUsd}
                   color={modelSegmentColor(entry.provider, entry.modelIndexInProvider)}
                   selected={selectedModelKey === entry.key}
                   onPress={() => toggleModel(entry.key)}
