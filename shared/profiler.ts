@@ -333,6 +333,23 @@ export const consumptionSummarySchema = z.object({
 });
 export type ConsumptionSummary = z.infer<typeof consumptionSummarySchema>;
 
+export const wasteToolCategories = [
+  "mcp_read",
+  "mcp_search",
+  "mcp_write",
+  "mcp_other",
+  "shell",
+  "read",
+  "search",
+  "edit",
+  "dispatch",
+  "browser",
+  "other",
+  "unknown",
+] as const;
+export type WasteToolCategory = (typeof wasteToolCategories)[number];
+export const wasteToolCategorySchema = z.enum(wasteToolCategories);
+
 export const wasteFindingSchema = z.object({
   id: z.string(),
   ruleId: z.enum(wasteRuleIds),
@@ -348,6 +365,7 @@ export const wasteFindingSchema = z.object({
   firstEventId: z.string().nullable(),
   repeatedEventIds: z.array(z.string()),
   toolName: z.string().nullable(),
+  toolCategory: wasteToolCategorySchema.optional(),
   skillName: z.string().nullable(),
   turnId: z.string().nullable(),
   title: z.string(),

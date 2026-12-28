@@ -7,6 +7,8 @@ import {
 import type { AgentRole, AnalyticsCoverage, TurnOutcome } from "./analytics";
 import { mineAutomationPatterns } from "./profiler-automation";
 import type { PersistedTraceSummary } from "./profiler-automation";
+import type { WasteToolCategory } from "./profiler";
+import { normalizeWasteToolCategory } from "./profiler-waste";
 import type { SkillCostSummary } from "./skill-costs";
 import type { SkillTrend, SkillTrendMetrics } from "./skill-trends";
 import { formatSkillMetric, skillMetrics, weeklyMedianDelta } from "./skill-comparison";
@@ -85,6 +87,16 @@ export interface WeeklyWasteAggregate {
   matchedCount: number;
   estimatedTokens: number;
   measured: boolean;
+}
+
+export interface WeeklyWasteToolCategoryAggregate {
+  ruleId: string;
+  toolCategory: WasteToolCategory;
+  measured: boolean;
+  affectedSessions: number;
+  affectedTurns: number;
+  matchedCount: number;
+  affectedTokensEst: number | null;
 }
 
 export interface WeeklyCoverageSummary {
@@ -183,6 +195,7 @@ export interface WeeklyReportInput {
   byWorkspace: WeeklyGroupRow[];
   byRole: WeeklyGroupRow[];
   waste: WeeklyWasteAggregate[];
+  wasteByToolCategory?: WeeklyWasteToolCategoryAggregate[];
   traces: PersistedTraceSummary[];
   sessions: WeeklySessionRow[];
   skills?: WeeklySkillRow[];
@@ -638,6 +651,22 @@ export function buildWeeklyReport(input: WeeklyReportInput): WeeklyReportResult 
     lines.push("| :--- | :--- | ---: | ---: | ---: | ---: |");
     for (const w of input.waste) {
       lines.push(`| ${sanitizeLabel(w.ruleId)} | ${w.measured ? "yes" : "unknown"} | ${w.affectedSessions} | ${w.affectedTurns} | ${w.matchedCount} | ${w.measured ? fmtInt(w.estimatedTokens) : "N/A"} |`);
+    }
+  }
+  if (input.wasteByToolCategory && input.wasteByToolCategory.length > 0) {
+    const cap = 12;
+    lines.push("");
+    lines.push("**Waste by Rule & Tool Category**");
+    lines.push("");
+    lines.push("| Rule | Tool Category | Measured | Sessions | Turns | Matches | Est. Affected Tokens |");
+    lines.push("| :--- | :--- | :--- | ---: | ---: | ---: | ---: |");
+    for (const w of input.wasteByToolCategory.slice(0, cap)) {
+      const cat = normalizeWasteToolCategory(w.toolCategory);
+      const tokens = w.measured && w.affectedTokensEst !== null ? fmtInt(w.affectedTokensEst) : "N/A";
+      lines.push(`| ${sanitizeLabel(w.ruleId)} | ${cat} | ${w.measured ? "yes" : "unknown"} | ${w.affectedSessions} | ${w.affectedTurns} | ${w.matchedCount} | ${tokens} |`);
+    }
+    if (input.wasteByToolCategory.length > cap) {
+      lines.push(`_Showing top ${cap} of ${input.wasteByToolCategory.length} rule/category rows._`);
     }
   }
   lines.push("");

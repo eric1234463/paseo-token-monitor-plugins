@@ -323,3 +323,64 @@ export const analyticsReportRpc = defineRpc({
 });
 
 export const supportedProviderSet = new Set<string>(providerIds);
+
+/**
+ * Historical slash-stripped routing prefixes persisted on pre-fix `pi` rows
+ * (e.g. `opencode-gomuse-ember-1.1` from `opencode-go/muse-ember-1.1`).
+ */
+export const HISTORICAL_PI_MODEL_PREFIXES = [
+  "google-ai-ultra",
+  "opencode-go",
+  "openai",
+] as const;
+
+/**
+ * Safely sanitize a provider/model identifier while preserving single `/`
+ * routing separators. Rejects path traversal (`..`), collapses repeated `//`,
+ * trims leading/trailing `/`, restricts to `[a-zA-Z0-9._:@+/-]`, and caps at 100 chars.
+ */
+export function sanitizeProviderOrModel(value: string | null | undefined, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const filtered = value.replace(/[^a-zA-Z0-9._:@+/-]/g, "");
+  if (filtered.includes("..")) return fallback;
+  const cleaned = filtered
+    .replace(/\/{2,}/g, "/")
+    .replace(/^\/+|\/+$/g, "")
+    .slice(0, 100)
+    .replace(/\/+$/g, "");
+  return cleaned || fallback;
+}
+
+/**
+ * Canonicalize model keys per provider so Section 4 merges routing-prefixed `pi`
+ * turn rows with bare native usage rows without touching non-`pi` providers
+ * (e.g. `antigravity/gemini-4-neon` vs `antigravity/gemini-4-neon-medium`).
+ */
+export function canonicalizeModelForProvider(
+  provider: string | null | undefined,
+  model: string | null | undefined,
+  options?: { stripLegacyPrefixes?: boolean },
+): string {
+  const safe = sanitizeProviderOrModel(model, "unknown");
+  if (safe === "unknown") return "unknown";
+  if ((provider ?? "").trim().toLowerCase() !== "pi") return safe;
+
+  const slashIdx = safe.lastIndexOf("/");
+  let candidate = slashIdx >= 0 ? safe.slice(slashIdx + 1) : safe;
+
+  if (options?.stripLegacyPrefixes) {
+    for (const prefix of HISTORICAL_PI_MODEL_PREFIXES) {
+      if (candidate.startsWith(prefix) && candidate.length > prefix.length) {
+        const rest = candidate.slice(prefix.length);
+        // Only strip historical slash-stripped vendor prefixes (e.g. "openaigpt-6.2-sol"),
+        // never legitimate hyphenated/namespaced model names like "openai-o3".
+        if (/^[a-zA-Z0-9]/.test(rest)) {
+          candidate = rest;
+          break;
+        }
+      }
+    }
+  }
+
+  return candidate || safe;
+}

@@ -30,6 +30,151 @@ function read(name, maxBytes) {
   }
 }
 
+function isTableRow(line) {
+  return /^\|.*\|\s*$/.test(line);
+}
+
+function isTableSeparator(line) {
+  return /^\|\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|\s*$/.test(line);
+}
+
+function isPaseoAuditRow(line) {
+  if (!line.startsWith("| ") || isTableSeparator(line)) return false;
+  // Section 7 / Skill performance: "| paseo-audit |" or "| paseo-audit · ..."
+  if (/^\|\s*paseo-audit(?:\s*\||\s*·\s)/.test(line)) return true;
+  // Cross-Provider format: "| <provider> | paseo-audit |"
+  if (/^\|\s*[^|\r\n]+\|\s*paseo-audit\s*\|/.test(line)) return true;
+  return false;
+}
+
+function formatShortenedMarker(omittedRows) {
+  return omittedRows > 0 ? `[Table shortened — ${omittedRows} rows omitted]\n` : "[Table shortened]\n";
+}
+
+function shortenSection(section, limit, preservePaseoAudit) {
+  if (section.length <= limit) return section;
+
+  const lines = section.split("\n");
+  if (section.endsWith("\n")) lines.pop();
+
+  const isDataRow = new Array(lines.length).fill(false);
+  const tableHeaderOf = new Array(lines.length).fill(null);
+  let inTableBody = false;
+  let currentHeader = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (isTableSeparator(lines[i])) {
+      inTableBody = true;
+      currentHeader = {
+        start: i > 0 && isTableRow(lines[i - 1]) ? i - 1 : i,
+        end: i,
+      };
+    } else if (isTableRow(lines[i])) {
+      isDataRow[i] = inTableBody;
+      if (inTableBody) tableHeaderOf[i] = currentHeader;
+    } else {
+      inTableBody = false;
+      currentHeader = null;
+    }
+  }
+
+  const lineLen = new Array(lines.length);
+  const prefixLen = new Array(lines.length + 1).fill(0);
+  for (let i = 0; i < lines.length; i += 1) {
+    lineLen[i] = lines[i].length + 1;
+    prefixLen[i + 1] = prefixLen[i] + lineLen[i];
+  }
+
+  const totalDataRows = isDataRow.reduce((acc, v) => acc + (v ? 1 : 0), 0);
+  const worstMarkerLen = formatShortenedMarker(totalDataRows).length;
+
+  let cutIdx = 0;
+  while (cutIdx < lines.length && prefixLen[cutIdx + 1] + worstMarkerLen <= limit) {
+    cutIdx += 1;
+  }
+
+  const preservedSet = new Set();
+  const buildResult = (cut, preservedIndices) => {
+    let omitted = 0;
+    for (let i = cut; i < lines.length; i += 1) {
+      if (isDataRow[i] && !preservedSet.has(i)) omitted += 1;
+    }
+    const marker = formatShortenedMarker(omitted);
+    const prefix = cut > 0 ? lines.slice(0, cut).join("\n") + "\n" : "";
+    // Re-emit the owning table header/separator when pullback cut below it so rows stay labelled.
+    const emittedHeaders = new Set();
+    const preservedParts = [];
+    for (const idx of preservedIndices) {
+      const hdr = tableHeaderOf[idx];
+      if (hdr && hdr.end >= cut && !emittedHeaders.has(hdr.start)) {
+        emittedHeaders.add(hdr.start);
+        for (let h = hdr.start; h <= hdr.end; h += 1) {
+          if (h >= cut) preservedParts.push(lines[h]);
+        }
+      }
+      preservedParts.push(lines[idx]);
+    }
+    const preserved = preservedParts.length > 0 ? preservedParts.join("\n") + "\n" : "";
+    return { text: prefix + preserved + marker, omitted, marker };
+  };
+
+  if (preservePaseoAudit) {
+    const minCutIdx = lines.length > 0 && /^#+ /.test(lines[0]) && lineLen[0] + worstMarkerLen <= limit ? 1 : 0;
+    const auditIndices = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (isDataRow[i] && isPaseoAuditRow(lines[i])) auditIndices.push(i);
+    }
+
+    // Collect any paseo-audit rows past cutoff and pull cutIdx back (keeping the heading) so they fit.
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const idx of auditIndices) {
+        if (idx >= cutIdx && !preservedSet.has(idx)) {
+          preservedSet.add(idx);
+          changed = true;
+        }
+      }
+      const preservedIndices = [...preservedSet].sort((a, b) => a - b);
+      const preservedBytes = preservedIndices.reduce((acc, i) => acc + lineLen[i], 0);
+      if (prefixLen[cutIdx] + preservedBytes + worstMarkerLen > limit && cutIdx > minCutIdx) {
+        while (cutIdx > minCutIdx && prefixLen[cutIdx] + preservedBytes + worstMarkerLen > limit) {
+          cutIdx -= 1;
+        }
+        changed = true;
+      }
+    }
+
+    // Recompute exact fitting for the actual marker length (and cap degenerate audit floods).
+    let preservedIndices = [...preservedSet].sort((a, b) => a - b);
+    let candidate = buildResult(cutIdx, preservedIndices);
+    while (candidate.text.length > limit && cutIdx > minCutIdx) {
+      cutIdx -= 1;
+      if (isDataRow[cutIdx] && isPaseoAuditRow(lines[cutIdx]) && !preservedSet.has(cutIdx)) {
+        preservedSet.add(cutIdx);
+        preservedIndices = [...preservedSet].sort((a, b) => a - b);
+      }
+      candidate = buildResult(cutIdx, preservedIndices);
+    }
+    while (candidate.text.length > limit && preservedIndices.length > 0) {
+      const dropped = preservedIndices.pop();
+      preservedSet.delete(dropped);
+      candidate = buildResult(cutIdx, preservedIndices);
+    }
+    if (candidate.text.length <= limit) return candidate.text;
+    return candidate.marker.slice(0, limit);
+  }
+
+  let candidate = buildResult(cutIdx, []);
+  while (candidate.text.length > limit && cutIdx > 0) {
+    cutIdx -= 1;
+    candidate = buildResult(cutIdx, []);
+  }
+  if (candidate.text.length <= limit) return candidate.text;
+  const fallback = formatShortenedMarker(0);
+  if (limit >= fallback.length) return section.slice(0, limit - fallback.length) + fallback;
+  return fallback.slice(0, limit);
+}
+
 function weeklyInput() {
   for (const path of [join(directory, ".."), directory]) {
     const stat = lstatSync(path);
@@ -53,9 +198,9 @@ function weeklyInput() {
       const rows = section.split("\n").filter(line => line.startsWith("| ")).length;
       return `## Session rows included in aggregates: ${Math.max(0, rows - 2)}\n`;
     }
-    const limit = /skill|workflow/i.test(section.split("\n", 1)[0]) ? 12_000 : 3200;
-    const text = section.length > limit ? section.slice(0, section.lastIndexOf("\n", limit) + 1) + "[Table shortened]\n" : section;
-    return text;
+    const isSkillOrWorkflow = /skill|workflow/i.test(section.split("\n", 1)[0]);
+    const limit = isSkillOrWorkflow ? 12_000 : 3200;
+    return shortenSection(section, limit, isSkillOrWorkflow);
   }).join("");
   return `REVIEW ${expected} (${state.latestStatus})\n${input}`;
 }

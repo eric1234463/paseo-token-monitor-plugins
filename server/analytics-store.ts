@@ -6,10 +6,12 @@ import {
   ANALYTICS_DETAIL_RETENTION_DAYS,
   ANALYTICS_REPORT_RETENTION_DAYS,
   ANALYTICS_SCHEMA_VERSION,
+  canonicalizeModelForProvider,
   hktWeekBounds,
   hktWeekId,
   isValidWeekId,
   previousHktWeekId,
+  sanitizeProviderOrModel,
 } from "../shared/analytics";
 import type {
   AgentRole,
@@ -33,11 +35,14 @@ import type {
   WeeklySkillRow,
   WeeklyTotals,
   WeeklyWasteAggregate,
+  WeeklyWasteToolCategoryAggregate,
   WeeklyWorkflowSequence,
 } from "../shared/analytics-report";
 import { normalizeSkillSlug } from "../shared/analytics-skills";
 import { PROFILE_USAGE_PARSER_VERSION } from "../shared/profile-usage";
 import type { SkillEvidenceKind, TurnSkillBucket } from "../shared/analytics-skills";
+import type { WasteToolCategory } from "../shared/profiler";
+import { normalizeWasteToolCategory } from "../shared/profiler-waste";
 import type { PersistedTraceSummary, TraceStepSummary } from "../shared/profiler-automation";
 import type { SkillCostSummary } from "../shared/skill-costs";
 import { computeSkillPerformance, SKILL_TREND_WEEKS } from "../shared/skill-trends";
@@ -163,6 +168,7 @@ export interface AnalyticsWasteUpsert {
   rawTurnKey?: string | null;
   timestampMs: number;
   ruleId: string;
+  toolCategory?: WasteToolCategory | null;
   confidence: string;
   measured: boolean;
   affectedTokensEst: number;
@@ -211,12 +217,6 @@ function sanitizeShortToken(value: string | null | undefined, maxLen = 80): stri
   const cleaned = value.trim();
   if (!cleaned || !/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(cleaned)) return null;
   return cleaned.slice(0, maxLen);
-}
-
-function sanitizeProviderOrModel(value: string | null | undefined, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const cleaned = value.replace(/[^a-zA-Z0-9._:@+-]/g, "").slice(0, 100);
-  return cleaned || fallback;
 }
 
 function sanitizeErrorText(value: unknown): string {
@@ -436,6 +436,7 @@ CREATE TABLE IF NOT EXISTS waste_records (
   turn_key TEXT,
   timestamp_ms INTEGER NOT NULL,
   rule_id TEXT NOT NULL,
+  tool_category TEXT,
   confidence TEXT NOT NULL,
   measured INTEGER NOT NULL DEFAULT 1,
   affected_tokens_est INTEGER NOT NULL DEFAULT 0,
@@ -662,6 +663,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         "ALTER TABLE turns ADD COLUMN ctx_tasks_other_tokens_est INTEGER",
         "ALTER TABLE turns ADD COLUMN ctx_visible_total_tokens_est INTEGER",
         "ALTER TABLE sessions ADD COLUMN exclusion_workspace_key TEXT",
+        "ALTER TABLE waste_records ADD COLUMN tool_category TEXT",
       ]) {
         try {
           opened.exec(colSql);
@@ -1558,11 +1560,15 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
     const stmt = conn.prepare(
       `INSERT INTO waste_records(
         waste_key, session_key, workspace_key, turn_key, timestamp_ms,
-        rule_id, confidence, measured, affected_tokens_est, matched_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        rule_id, tool_category, confidence, measured, affected_tokens_est, matched_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(waste_key) DO UPDATE SET
         affected_tokens_est = MAX(waste_records.affected_tokens_est, excluded.affected_tokens_est),
-        matched_count = MAX(waste_records.matched_count, excluded.matched_count)`,
+        matched_count = MAX(waste_records.matched_count, excluded.matched_count),
+        tool_category = CASE
+          WHEN excluded.tool_category IS NOT NULL AND excluded.tool_category != 'unknown' THEN excluded.tool_category
+          ELSE COALESCE(waste_records.tool_category, 'unknown')
+        END`,
     );
     let written = 0;
     conn.exec("BEGIN");
@@ -1579,6 +1585,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
           r.rawTurnKey ? keyedId("turn", r.rawTurnKey) : null,
           Math.floor(r.timestampMs),
           sanitizeProviderOrModel(r.ruleId, "unknown"),
+          normalizeWasteToolCategory(r.toolCategory),
           sanitizeProviderOrModel(r.confidence, "low"),
           r.measured ? 1 : 0,
           Math.max(0, Math.floor(r.affectedTokensEst)),
@@ -2385,15 +2392,20 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
         outp: number | null;
         cost: number | null;
       }>(startMs, endMs);
+    const addNullable = (a: number | null, b: number | null): number | null =>
+      a === null && b === null ? null : (a ?? 0) + (b ?? 0);
+    const canonicalPmModel = (provider: string, model: string): string =>
+      canonicalizeModelForProvider(provider, model, { stripLegacyPrefixes: true });
+
     for (const r of pmUnitRows) {
-      const e = ensurePm(r.provider, r.model);
-      e.unitCount = r.unit_count;
-      e.provisionalUnits = r.prov_units ?? 0;
-      e.inputTokens = r.inp ?? null;
-      e.cacheReadTokens = r.cr ?? null;
-      e.nonReadInputTokens = r.nr ?? null;
-      e.outputTokens = r.outp ?? null;
-      e.reportedCostUsd = r.cost ?? null;
+      const e = ensurePm(r.provider, canonicalPmModel(r.provider, r.model));
+      e.unitCount += r.unit_count;
+      e.provisionalUnits += r.prov_units ?? 0;
+      e.inputTokens = addNullable(e.inputTokens, r.inp ?? null);
+      e.cacheReadTokens = addNullable(e.cacheReadTokens, r.cr ?? null);
+      e.nonReadInputTokens = addNullable(e.nonReadInputTokens, r.nr ?? null);
+      e.outputTokens = addNullable(e.outputTokens, r.outp ?? null);
+      e.reportedCostUsd = addNullable(e.reportedCostUsd, r.cost ?? null);
     }
 
     const pmTurnRows = conn
@@ -2408,9 +2420,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       )
       .all<{ provider: string; model: string; turn_count: number; waste_sum: number | null }>(startMs, endMs);
     for (const r of pmTurnRows) {
-      const e = ensurePm(r.provider, r.model);
-      e.turnCount = r.turn_count;
-      e.wasteTokensEst = r.waste_sum ?? 0;
+      const e = ensurePm(r.provider, canonicalPmModel(r.provider, r.model));
+      e.turnCount += r.turn_count;
+      e.wasteTokensEst += r.waste_sum ?? 0;
     }
 
     const pmSessionRows = conn
@@ -2428,7 +2440,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       )
       .all<{ provider: string; model: string; session_key: string }>(startMs, endMs, startMs, endMs);
     for (const r of pmSessionRows) {
-      ensurePm(r.provider, r.model).sessions.add(r.session_key);
+      ensurePm(r.provider, canonicalPmModel(r.provider, r.model)).sessions.add(r.session_key);
     }
 
     const sessionProvisionalByKey = new Map(sessions.map((s) => [s.sessionKey, s.provisional]));
@@ -2501,6 +2513,45 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       affectedTurns: w.affected_turns,
       matchedCount: w.matched_sum ?? 0,
       estimatedTokens: w.tokens_sum ?? 0,
+    }));
+
+    const wasteCatRows = conn
+      .prepare(
+        `SELECT rule_id,
+                COALESCE(tool_category, 'unknown') AS tool_category,
+                measured,
+                COUNT(DISTINCT session_key) AS affected_sessions,
+                COUNT(DISTINCT COALESCE(turn_key, waste_key)) AS affected_turns,
+                SUM(matched_count) AS matched_sum,
+                SUM(affected_tokens_est) AS tokens_sum
+         FROM waste_records
+         WHERE timestamp_ms >= ? AND timestamp_ms < ?
+           AND workspace_key NOT IN (SELECT workspace_key FROM excluded_workspaces WHERE reincluded_at IS NULL)
+         GROUP BY rule_id, COALESCE(tool_category, 'unknown'), measured
+         ORDER BY CASE WHEN measured = 1 THEN 0 ELSE 1 END ASC,
+                  tokens_sum DESC,
+                  matched_sum DESC,
+                  rule_id ASC,
+                  tool_category ASC`,
+      )
+      .all<{
+        rule_id: string;
+        tool_category: string;
+        measured: number;
+        affected_sessions: number;
+        affected_turns: number;
+        matched_sum: number;
+        tokens_sum: number;
+      }>(startMs, endMs);
+
+    const wasteByToolCategory: WeeklyWasteToolCategoryAggregate[] = wasteCatRows.map((w) => ({
+      ruleId: w.rule_id,
+      toolCategory: normalizeWasteToolCategory(w.tool_category),
+      measured: w.measured === 1,
+      affectedSessions: w.affected_sessions,
+      affectedTurns: w.affected_turns,
+      matchedCount: w.matched_sum ?? 0,
+      affectedTokensEst: w.measured === 1 ? (w.tokens_sum ?? 0) : null,
     }));
 
     // Traces for automation mining
@@ -2640,7 +2691,6 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
 
     const turnByKey = new Map(turnRows.map((t) => [t.turn_key, t]));
 
-    const addNullable = (a: number | null, b: number | null) => (a === null && b === null ? null : (a ?? 0) + (b ?? 0));
     const skillBuckets: WeeklySkillBucketSummary = {
       singleSkillTurns: 0,
       sharedTurns: 0,
@@ -2998,6 +3048,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions = {}) {
       byWorkspace,
       byRole,
       waste,
+      wasteByToolCategory,
       traces,
       sessions,
       skills,

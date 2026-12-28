@@ -1,3 +1,4 @@
+import { isMcpToolCall, isReadToolName } from "./context";
 import {
   PROFILE_CONTEXT_PRESSURE_MIN_COMPACTIONS,
   PROFILE_INSTRUCTION_OVERHEAD_THRESHOLD_TOKENS,
@@ -5,14 +6,137 @@ import {
   PROFILE_REPEATED_GENERATION_MIN_CALLS,
   PROFILE_REPEATED_GENERATION_THRESHOLD_TOKENS,
   PROFILER_RULE_VERSION,
+  wasteToolCategories,
 } from "./profiler";
 import type {
   ConfidenceLevel,
   ProfileScope,
   WasteFinding,
   WasteSummary,
+  WasteToolCategory,
 } from "./profiler";
 import type { AttributionResult, InternalSpan } from "./profiler-attribution";
+
+const WASTE_TOOL_CATEGORY_SET = new Set<string>(wasteToolCategories);
+
+const MCP_WRITE_VERB_PATTERN =
+  "writes?|creates?|updates?|deletes?|removes?|drops?|inserts?|upserts?|appends?|patches?|puts?|posts?|sends?|replies?|responds?|archives?|pauses?|resumes?|kills?|cancels?|approves?|rejects?|sets?|renames?|moves?|copies?|edits?|mutates?|submits?|publishes?|deploys?|runs?|execs?|executes?|triggers?|invokes?|saves?|uploads?|closes?|opens?|starts?|stops?|clears?|resets?|syncs?|refreshes?";
+const MCP_SEARCH_VERB_PATTERN =
+  "search(?:es)?|quer(?:y|ies)|finds?|greps?|globs?|lists?|scans?|lookups?|traces?|filters?|discovers?|browses?|match(?:es)?|counts?|facets?|selects?|aggregates?|stats?";
+const MCP_READ_VERB_PATTERN =
+  "reads?|gets?|fetch(?:es)?|describes?|inspects?|views?|shows?|cat|head|tail";
+const MCP_READ_NOUN_PATTERN =
+  "outline|context|status|logs?|comments?|blocks?|markdown|propert(?:y|ies)|children|breadcrumbs?|relations?|documents?|pages?|snapshots?|captures?|info|meta|version|health|schema|diff|history|activity|targets|users|databases?|data_source";
+
+const MCP_WRITE_TOKEN_RE = new RegExp(`^(?:${MCP_WRITE_VERB_PATTERN})$`, "i");
+const MCP_SEARCH_TOKEN_RE = new RegExp(`^(?:${MCP_SEARCH_VERB_PATTERN})$`, "i");
+const MCP_READ_VERB_TOKEN_RE = new RegExp(`^(?:${MCP_READ_VERB_PATTERN})$`, "i");
+const MCP_READ_NOUN_TOKEN_RE = new RegExp(`^(?:${MCP_READ_NOUN_PATTERN})$`, "i");
+
+const BROWSER_TOOL_RE = /^(?:browser(?:_.*)?|playwright|puppeteer|web_navigate|navigate|click|screenshot|dom_snapshot)$/i;
+const DISPATCH_TOOL_RE =
+  /^(?:invoke_subagent|define_subagent|manage_subagents|send_message|create_agent|send_agent_prompt|list_profiles|spawn|spawn_agent|subagent|task|delegate|dispatch|swarm|run_workflow|workflow)$/i;
+const SHELL_TOOL_RE =
+  /^(?:bash|sh|zsh|shell|exec|exec_command|run_command|run_checks|terminal|send_terminal_keys|capture_terminal|kill_terminal|command|cmd|powershell|console)$/i;
+const EDIT_TOOL_RE =
+  /^(?:edit|edit_file|write|write_file|apply_edits|apply_patch|patch|str_replace|str_replace_editor|replace_in_file|create_file|delete_file|multi_edit|notebook_edit|insert_line|rm|mv)$/i;
+const SEARCH_TOOL_RE =
+  /^(?:search|grep|rg|ripgrep|glob|find|batch_search|search_web|web_search|websearch|ls|list_dir|list_files|find_files|find_by_name|grep_search|codebase_search|file_search|locate)$/i;
+const READ_TOOL_RE =
+  /^(?:read|read_file|read_slices|view|view_file|view_code_item|cat|open_file|read_resource|list_resources|quick_outline|file_read|head|tail|fetch|web_fetch|webfetch|webfetcher)$/i;
+
+/** Enforce the closed waste tool_category allowlist; maps unrecognized values to `"unknown"`. */
+export function normalizeWasteToolCategory(value: unknown): WasteToolCategory {
+  if (typeof value !== "string") return "unknown";
+  const trimmed = value.trim();
+  return WASTE_TOOL_CATEGORY_SET.has(trimmed) ? (trimmed as WasteToolCategory) : "unknown";
+}
+
+/**
+ * Classify a tool name into a closed, anonymized category enum.
+ * Never returns server names, raw tool names, paths, or arguments.
+ */
+export function classifyWasteToolCategory(
+  rawToolName: string | null | undefined,
+  isMcp?: boolean,
+): WasteToolCategory {
+  if (typeof rawToolName !== "string") return "unknown";
+  const trimmed = rawToolName.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") return "unknown";
+
+  if (isMcp === true || isMcpToolCall(trimmed)) {
+    let action = trimmed;
+    let hasExplicitToolBoundary = false;
+    const dunderIdx = action.lastIndexOf("__");
+    if (dunderIdx >= 0) {
+      action = action.slice(dunderIdx + 2);
+      hasExplicitToolBoundary = true;
+    } else if (action.includes(":")) {
+      action = action.slice(action.lastIndexOf(":") + 1);
+      hasExplicitToolBoundary = true;
+    } else if (action.includes("/")) {
+      action = action.slice(action.lastIndexOf("/") + 1);
+      hasExplicitToolBoundary = true;
+    } else if (/^mcp[_-]/i.test(action)) {
+      action = action.replace(/^mcp[_-]+/i, "");
+      // Single-underscore format (`mcp_<server>_<tool>`): drop leading server segment when present.
+      const firstSep = action.indexOf("_");
+      if (firstSep >= 0) {
+        action = action.slice(firstSep + 1);
+      }
+    }
+    const normalizedAction = action.toLowerCase().replace(/[^a-z0-9_.-]+/g, "_");
+    const tokens = normalizedAction.split(/[_.-]+/).filter(Boolean);
+    if (hasExplicitToolBoundary) {
+      // Tool name is isolated from server name: follow verb_object convention (leading verb wins),
+      // so `list_workflow_runs`, `get_posts`, `get_thread_replies`, `get_updates` stay search/read
+      // while `notion_create_page`, `apply_edits`, `batch_updates`, `bulk_deletes` stay write.
+      for (const tok of tokens) {
+        if (MCP_WRITE_TOKEN_RE.test(tok)) return "mcp_write";
+        if (MCP_SEARCH_TOKEN_RE.test(tok)) return "mcp_search";
+        if (MCP_READ_VERB_TOKEN_RE.test(tok)) return "mcp_read";
+      }
+      if (tokens.some((tok) => MCP_READ_NOUN_TOKEN_RE.test(tok))) return "mcp_read";
+      return "mcp_other";
+    }
+    // Single-underscore MCP names may still carry server tokens before the tool verb:
+    // prefer the first read/search verb so both `mcp_corp_write_get_item` and
+    // `mcp_gh_list_workflow_runs` resolve to read/search instead of mcp_write.
+    for (const tok of tokens) {
+      if (MCP_SEARCH_TOKEN_RE.test(tok)) return "mcp_search";
+      if (MCP_READ_VERB_TOKEN_RE.test(tok)) return "mcp_read";
+    }
+    if (tokens.some((tok) => MCP_WRITE_TOKEN_RE.test(tok))) return "mcp_write";
+    if (tokens.some((tok) => MCP_READ_NOUN_TOKEN_RE.test(tok))) return "mcp_read";
+    return "mcp_other";
+  }
+
+  const leaf = (trimmed.split(/[:/]|__+/).filter(Boolean).at(-1) ?? trimmed).toLowerCase();
+  if (!leaf || leaf === "unknown") return "unknown";
+  if (BROWSER_TOOL_RE.test(leaf)) return "browser";
+  if (DISPATCH_TOOL_RE.test(leaf)) return "dispatch";
+  if (SHELL_TOOL_RE.test(leaf)) return "shell";
+  if (EDIT_TOOL_RE.test(leaf)) return "edit";
+  if (SEARCH_TOOL_RE.test(leaf)) return "search";
+  if (isReadToolName(trimmed) || READ_TOOL_RE.test(leaf)) return "read";
+  return "other";
+}
+
+function toolCategoryForSpans(
+  spans: readonly Pick<InternalSpan, "toolName" | "transport" | "category">[],
+): WasteToolCategory {
+  if (spans.length === 0) return "unknown";
+  let resolved: WasteToolCategory | null = null;
+  for (const s of spans) {
+    const cat = classifyWasteToolCategory(s.toolName, s.transport === "mcp" || s.category === "tool_mcp");
+    if (resolved === null) {
+      resolved = cat;
+    } else if (resolved !== cat) {
+      return "unknown";
+    }
+  }
+  return resolved ?? "unknown";
+}
 
 export interface WasteDetectionOptions {
   scope: ProfileScope;
@@ -150,6 +274,7 @@ export function detectWaste(
       firstEventId: group.first.itemId,
       repeatedEventIds: group.repeats.map((s) => s.itemId),
       toolName: group.toolName,
+      toolCategory: toolCategoryForSpans([group.first, ...group.repeats]),
       skillName: group.skillName,
       turnId: group.repeats[0]?.turnId ?? group.first.turnId,
       title: group.skillName ? `Duplicate skill read (${group.skillName})` : `Duplicate read (${label})`,
@@ -200,6 +325,7 @@ export function detectWaste(
       firstEventId: first.itemId,
       repeatedEventIds: list.slice(1).map((s) => s.itemId),
       toolName: first.toolName,
+      toolCategory: toolCategoryForSpans(list),
       skillName: first.skillName,
       turnId: first.turnId,
       title: `Large tool result (${first.toolName ?? "tool"})`,
@@ -292,6 +418,7 @@ export function detectWaste(
       const affectedSpanIds = run.flatMap((c) => c.spanIds);
       const affectedTokens = spanTokenSum(affectedSpanIds, spanById);
       const confidence: ConfidenceLevel = startCall.errorClass !== "tool_error" ? "high" : "medium";
+      const retrySpans = run.flatMap((c) => c.spanIds.map((id) => spanById.get(id)).filter((s): s is InternalSpan => Boolean(s)));
       measuredFindings.push({
         id: `retry_loop:${retryIdx++}`,
         ruleId: "retry_loop",
@@ -307,6 +434,7 @@ export function detectWaste(
         firstEventId: run[0].itemId,
         repeatedEventIds: run.slice(1).map((c) => c.itemId),
         toolName: startCall.toolName,
+        toolCategory: toolCategoryForSpans(retrySpans),
         skillName: null,
         turnId: startCall.turnId === "__unknown_turn__" ? null : startCall.turnId,
         title: `Retry loop (${startCall.toolName ?? "tool"}: ${startCall.errorClass})`,
@@ -360,6 +488,7 @@ export function detectWaste(
       firstEventId: distinct[0].itemId,
       repeatedEventIds: subsequent.map((s) => s.itemId),
       toolName: distinct[0].toolName,
+      toolCategory: toolCategoryForSpans(distinct),
       skillName: distinct[0].skillName,
       turnId: subsequent[0]?.turnId ?? null,
       title: `Repeated argument generation (${distinct[0].toolName ?? "tool"})`,
@@ -411,6 +540,7 @@ export function detectWaste(
       firstEventId: first.itemId,
       repeatedEventIds: repeats.map((s) => s.itemId),
       toolName: null,
+      toolCategory: "unknown",
       skillName: first.skillName,
       turnId: first.turnId,
       title: `Duplicate injected instruction block`,
@@ -450,6 +580,7 @@ export function detectWaste(
       firstEventId: preCompactionSpans[0]?.itemId ?? null,
       repeatedEventIds: preCompactionSpans.slice(1).map((s) => s.itemId),
       toolName: null,
+      toolCategory: "unknown",
       skillName: null,
       turnId: null,
       title: `Context pressure (${attributionResult.attribution.compaction.count} compactions)`,

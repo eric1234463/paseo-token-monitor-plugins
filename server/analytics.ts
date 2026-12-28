@@ -8,6 +8,7 @@ import {
   analyticsSkillCostsOutputSchema,
   analyticsSkillCostsRpc,
   analyticsStatusRpc,
+  canonicalizeModelForProvider,
   hktWeekBounds,
   hktWeekId,
   isValidWeekId,
@@ -31,7 +32,8 @@ import type { ProfileUsageResumeState } from "../shared/profile-usage";
 import { attributeTimeline } from "../shared/profiler-attribution";
 import type { TimelineEntryInput } from "../shared/profiler-attribution";
 import { extractAllowlistedTraces } from "../shared/profiler-automation";
-import { detectWaste } from "../shared/profiler-waste";
+import type { WasteToolCategory } from "../shared/profiler";
+import { classifyWasteToolCategory, detectWaste } from "../shared/profiler-waste";
 import { providerId } from "../shared/usage";
 import { createReconcileCursorState, reconcileLocalProviders } from "./analytics-reconcile";
 import type { ProviderRoots } from "./analytics-reconcile";
@@ -314,7 +316,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
       }
 
       const provider = providerId(liveAgent?.provider ?? agent.provider) ?? (liveAgent?.provider || agent.provider || "unknown");
-      const model = liveAgent?.model || "unknown";
+      const model = canonicalizeModelForProvider(provider, liveAgent?.model || "unknown");
       const sessionId = resolveSessionIdFromAgent(liveAgent, agent.id);
       const role = resolveAgentRole(agent);
       const normalizedOutcome = resolveTurnOutcome(outcome);
@@ -473,20 +475,36 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
         });
         compactionCount = attribution.coverage.compactionsCount;
         const toolNameCounts = new Map<string, number>();
+        const toolNameCategories = new Map<string, WasteToolCategory>();
         for (const span of attribution.scopedSpans) {
           if (span.spanRole === "tool_arg") {
             toolCallsCount += 1;
             toolArgTokensEst += span.estimatedTokens;
             if (span.toolName && /status|poll|wait|check|list/i.test(span.toolName)) {
               toolNameCounts.set(span.toolName, (toolNameCounts.get(span.toolName) ?? 0) + 1);
+              const cat = classifyWasteToolCategory(
+                span.toolName,
+                span.transport === "mcp" || span.category === "tool_mcp",
+              );
+              const prevCat = toolNameCategories.get(span.toolName);
+              toolNameCategories.set(
+                span.toolName,
+                prevCat === undefined || prevCat === cat ? cat : "unknown",
+              );
             }
           } else if (span.spanRole === "tool_result") {
             toolResultTokensEst += span.estimatedTokens;
             if (span.isError) toolErrorsCount += 1;
           }
         }
-        for (const count of toolNameCounts.values()) {
-          if (count >= 3) pollingCount += count - 2;
+        let pollingCategory: WasteToolCategory | null = null;
+        for (const [toolName, count] of toolNameCounts.entries()) {
+          if (count >= 3) {
+            pollingCount += count - 2;
+            const cat = toolNameCategories.get(toolName) ?? "unknown";
+            pollingCategory =
+              pollingCategory === null || pollingCategory === cat ? cat : "unknown";
+          }
         }
 
         const waste = detectWaste(attribution, { scope: "current_segment" });
@@ -503,6 +521,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
             rawTurnKey,
             timestampMs: finishedAt,
             ruleId: f.ruleId,
+            toolCategory: f.toolCategory ?? "unknown",
             confidence: f.confidence,
             measured: f.measured,
             affectedTokensEst: f.affectedTokens ?? 0,
@@ -517,6 +536,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
             rawTurnKey,
             timestampMs: finishedAt,
             ruleId: "polling",
+            toolCategory: pollingCategory ?? "unknown",
             confidence: "medium",
             measured: false,
             affectedTokensEst: 0,
@@ -612,7 +632,7 @@ export function createAnalyticsController(signal: AbortSignal, options: Analytic
                 rawTurnId: u.turnId && !u.turnInferred ? u.turnId : null,
                 prekeyedTurnKey: !u.turnId && u.turnKey && !u.turnInferred ? u.turnKey : null,
                 provider: u.provider,
-                model: u.model || model,
+                model: canonicalizeModelForProvider(u.provider, u.model || model),
                 timestampMs: u.timestamp,
                 inputTokens: u.input,
                 cacheReadTokens: u.cacheRead,

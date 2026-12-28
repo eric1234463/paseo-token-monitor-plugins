@@ -1,5 +1,6 @@
 import { lstat, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
+import { canonicalizeModelForProvider } from "../shared/analytics";
 import type { ProfileUsageResumeState } from "../shared/profile-usage";
 import { providerIds } from "../shared/providers";
 import type { SupportedProvider } from "../shared/providers";
@@ -368,7 +369,7 @@ export async function reconcileLocalProviders(
             agentRole: "standalone_cli",
             isBackground: false,
             provider,
-            model: latest.model || "unknown",
+            model: canonicalizeModelForProvider(provider, latest.model || "unknown"),
             sourceKind: "standalone_cli",
             activityMs: latest.timestamp,
             coverage: sessionPartial ? "partial" : "complete",
@@ -387,7 +388,7 @@ export async function reconcileLocalProviders(
               rawTurnId: u.turnId && !u.turnInferred ? u.turnId : null,
               prekeyedTurnKey: !u.turnId && u.turnKey && !u.turnInferred ? u.turnKey : null,
               provider: u.provider,
-              model: u.model,
+              model: canonicalizeModelForProvider(u.provider, u.model),
               timestampMs: u.timestamp,
               inputTokens: u.input,
               cacheReadTokens: u.cacheRead,
